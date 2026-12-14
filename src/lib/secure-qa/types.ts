@@ -54,7 +54,9 @@ export interface MasterSummaryRow {
     id: string;
     recordId: string;
     applicantName: string;
+    loanValuation: string;
+    typosCaught: number;
+    entryMode: "Manual" | "Auto-Assist";
     status: "100% Verified";
     timestamp: string;
-    typosCaught: number;
 }

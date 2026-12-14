@@ -1,17 +1,26 @@
 export type CharValidationStatus = "empty" | "matching" | "verified" | "mismatch";
 
+export interface CharDiffCell {
+    index: number;
+    expected: string;
+    actual: string;
+    match: boolean;
+}
+
 export interface CharValidationResult {
     status: CharValidationStatus;
-    mismatchIndex: number; // -1 if no mismatch
+    mismatchIndex: number; // 0-based first mismatch index, -1 if none
+    mismatchCount: number;
     expectedChar: string;
     typedChar: string;
     message: string;
     whitespaceIssue: string | null;
+    charDiffs: CharDiffCell[];
 }
 
 /**
  * Deterministic character-by-character validation against ground truth.
- * Zero probabilistic heuristics: compares every character index 0..entered.length-1.
+ * Computes exact per-index diff cells for the live visual diff bar.
  */
 export function validateCharacterByCharacter(
     entered: string,
@@ -21,10 +30,12 @@ export function validateCharacterByCharacter(
         return {
             status: "empty",
             mismatchIndex: -1,
+            mismatchCount: 0,
             expectedChar: "",
             typedChar: "",
             message: "",
             whitespaceIssue: null,
+            charDiffs: [],
         };
     }
 
@@ -37,32 +48,40 @@ export function validateCharacterByCharacter(
         whitespaceIssue = "Trailing whitespace detected";
     }
 
-    const minLen = Math.min(entered.length, expected.length);
-    for (let i = 0; i < minLen; i++) {
-        if (entered[i] !== expected[i]) {
-            const expDisplay = expected[i] === " " ? "<space>" : `'${expected[i]}'`;
-            const typedDisplay = entered[i] === " " ? "<space>" : `'${entered[i]}'`;
-            return {
-                status: "mismatch",
-                mismatchIndex: i,
-                expectedChar: expected[i],
-                typedChar: entered[i],
-                message: `Mismatch at character ${i + 1}: expected ${expDisplay}, typed ${typedDisplay}`,
-                whitespaceIssue,
-            };
+    const charDiffs: CharDiffCell[] = [];
+    let firstMismatchIdx = -1;
+    let mismatchCount = 0;
+
+    for (let i = 0; i < entered.length; i++) {
+        const expChar = i < expected.length ? expected[i] : "";
+        const actChar = entered[i];
+        const match = i < expected.length && actChar === expChar;
+        if (!match) {
+            mismatchCount += 1;
+            if (firstMismatchIdx === -1) firstMismatchIdx = i;
         }
+        charDiffs.push({
+            index: i,
+            expected: expChar,
+            actual: actChar,
+            match,
+        });
     }
 
-    if (entered.length > expected.length) {
-        const extraChar = entered[expected.length];
-        const typedDisplay = extraChar === " " ? "<space>" : `'${extraChar}'`;
+    if (mismatchCount > 0 && firstMismatchIdx !== -1) {
+        const expChar = firstMismatchIdx < expected.length ? expected[firstMismatchIdx] : "<end>";
+        const typedChar = entered[firstMismatchIdx];
+        const expDisplay = expChar === " " ? "<space>" : expChar === "<end>" ? "<end>" : `'${expChar}'`;
+        const typedDisplay = typedChar === " " ? "<space>" : `'${typedChar}'`;
         return {
             status: "mismatch",
-            mismatchIndex: expected.length,
-            expectedChar: "<end>",
-            typedChar: extraChar,
-            message: `Mismatch at character ${expected.length + 1}: extra character ${typedDisplay} beyond expected length`,
+            mismatchIndex: firstMismatchIdx,
+            mismatchCount,
+            expectedChar: expChar,
+            typedChar,
+            message: `Typo at position ${firstMismatchIdx + 1}: typed ${typedDisplay}, expected ${expDisplay}`,
             whitespaceIssue,
+            charDiffs,
         };
     }
 
@@ -70,19 +89,23 @@ export function validateCharacterByCharacter(
         return {
             status: "verified",
             mismatchIndex: -1,
+            mismatchCount: 0,
             expectedChar: "",
             typedChar: "",
-            message: "100% Exact Match",
+            message: "VERIFIED",
             whitespaceIssue: null,
+            charDiffs,
         };
     }
 
     return {
         status: "matching",
         mismatchIndex: -1,
+        mismatchCount: 0,
         expectedChar: "",
         typedChar: "",
         message: `${entered.length} / ${expected.length} chars matched`,
         whitespaceIssue,
+        charDiffs,
     };
 }
