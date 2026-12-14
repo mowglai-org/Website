@@ -5,12 +5,22 @@ import { AuditLogEntry } from "@/lib/secure-qa/types";
 interface SecurityMonitorPanelProps {
     auditLogs: AuditLogEntry[];
     onClearLogs: () => void;
+    onTestLockdown: () => void;
+    screenBlackout: boolean;
+    watchdogActive: boolean;
+    clipboardGuard: boolean;
+    kioskPin: boolean;
     lockdownOpen: boolean;
 }
 
 export function SecurityMonitorPanel({
     auditLogs,
     onClearLogs,
+    onTestLockdown,
+    screenBlackout,
+    watchdogActive,
+    clipboardGuard,
+    kioskPin,
     lockdownOpen,
 }: SecurityMonitorPanelProps) {
     return (
@@ -30,34 +40,58 @@ export function SecurityMonitorPanel({
                 )}
             </div>
 
-            {/* Compact 3-dot status strip */}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-[#E2E8F0] px-3 py-1.5 text-[11px] text-slate-600">
+            {/* Compact telemetry status strip */}
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 border-b border-[#E2E8F0] px-3 py-1.5 text-[11px] text-slate-600">
                 <span className="inline-flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#059669]" />
-                    Screen Capture Exclusion: <strong className="text-slate-800">Active</strong>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#059669]" />
-                    Global Key Hook: <strong className="text-slate-800">Active</strong>
+                    <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                            screenBlackout ? "bg-[#059669]" : "bg-slate-400"
+                        }`}
+                    />
+                    Capture Blackout:{" "}
+                    <strong className="text-slate-800">
+                        {screenBlackout ? "Active" : "Off"}
+                    </strong>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                     <span
                         className={`h-1.5 w-1.5 rounded-full ${
-                            lockdownOpen ? "bg-[#DC2626]" : "bg-[#059669]"
+                            clipboardGuard ? "bg-[#059669]" : "bg-slate-400"
                         }`}
                     />
-                    Process Watchdog:{" "}
-                    <strong className={lockdownOpen ? "text-[#DC2626]" : "text-slate-800"}>
-                        {lockdownOpen ? "Blocked" : "Active"}
+                    Clipboard Guard:{" "}
+                    <strong className="text-slate-800">
+                        {clipboardGuard ? "Active" : "Off"}
                     </strong>
                 </span>
+                <span className="inline-flex items-center gap-1.5">
+                    <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                            lockdownOpen
+                                ? "bg-[#DC2626]"
+                                : watchdogActive
+                                  ? "bg-[#059669]"
+                                  : "bg-slate-400"
+                        }`}
+                    />
+                    Watchdog:{" "}
+                    <strong className={lockdownOpen ? "text-[#DC2626]" : "text-slate-800"}>
+                        {lockdownOpen ? "Blocked" : watchdogActive ? "Active" : "Paused"}
+                    </strong>
+                </span>
+                {kioskPin && (
+                    <span className="inline-flex items-center gap-1.5">
+                        <span className="h-1.5 w-1.5 rounded-full bg-blue-600" />
+                        Kiosk: <strong className="text-slate-800">Pinned</strong>
+                    </span>
+                )}
             </div>
 
             {/* Live Scrolling Audit Log */}
             <div className="flex-1 overflow-auto bg-[#F8FAFC]/50 px-3 py-1.5 font-mono text-[11px]">
                 {auditLogs.length === 0 ? (
                     <p className="py-4 text-center text-slate-400">
-                        Telemetry stream ready. Keystroke mismatches &amp; policy events log here.
+                        Telemetry stream ready. Keystroke mismatches &amp; Win32 DLP events log here.
                     </p>
                 ) : (
                     <div className="space-y-1">
@@ -79,6 +113,20 @@ export function SecurityMonitorPanel({
                         ))}
                     </div>
                 )}
+            </div>
+
+            {/* Discreet Telemetry Footer */}
+            <div className="flex h-6 shrink-0 items-center justify-between border-t border-[#E2E8F0] bg-[#F8FAFC] px-3 text-[10px] text-slate-500">
+                <span className="font-mono">
+                    Blocklist: SnippingTool.exe, Discord.exe, Telegram.exe
+                </span>
+                <button
+                    type="button"
+                    onClick={onTestLockdown}
+                    className="font-medium text-slate-500 underline decoration-slate-300 underline-offset-2 transition hover:text-[#DC2626] hover:decoration-[#DC2626]"
+                >
+                    Test Lockdown
+                </button>
             </div>
         </section>
     );
