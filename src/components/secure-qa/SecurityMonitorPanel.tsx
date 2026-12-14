@@ -1,131 +1,133 @@
 "use client";
 
-import { AuditLogEntry } from "@/lib/secure-qa/types";
+import { Ban, CheckCircle2, Lock, ShieldCheck } from "lucide-react";
 
-interface SecurityMonitorPanelProps {
-    auditLogs: AuditLogEntry[];
-    onClearLogs: () => void;
-    onTestLockdown: () => void;
-    screenBlackout: boolean;
-    watchdogActive: boolean;
-    clipboardGuard: boolean;
-    kioskPin: boolean;
-    lockdownOpen: boolean;
+export interface BlockedAppEntry {
+    id: string;
+    appName: string;
+    timestamp: string;
 }
 
+interface SecurityMonitorPanelProps {
+    sessionLockActive: boolean;
+    blockedEvents: BlockedAppEntry[];
+    onTestExternalAppBlock: () => void;
+}
+
+const ISOLATION_RULES = [
+    {
+        label: "External Browsers & Chat Apps (Chrome, Discord, Telegram)",
+        badge: "BLOCKED / SUSPENDED",
+        icon: Ban,
+        tone: "red",
+    },
+    {
+        label: "Screen Capture & Snipping Tools (SnippingTool, OBS)",
+        badge: "BLOCKED",
+        icon: Ban,
+        tone: "red",
+    },
+    {
+        label: "Copy / Paste & External Clipboard",
+        badge: "DISABLED",
+        icon: Lock,
+        tone: "amber",
+    },
+    {
+        label: "Legacy US Portal Connection",
+        badge: "ISOLATED (NO CODE CHANGES)",
+        icon: CheckCircle2,
+        tone: "emerald",
+    },
+] as const;
+
 export function SecurityMonitorPanel({
-    auditLogs,
-    onClearLogs,
-    onTestLockdown,
-    screenBlackout,
-    watchdogActive,
-    clipboardGuard,
-    kioskPin,
-    lockdownOpen,
+    sessionLockActive,
+    blockedEvents,
+    onTestExternalAppBlock,
 }: SecurityMonitorPanelProps) {
     return (
         <section className="flex h-full flex-col overflow-hidden bg-white">
+            {/* Header */}
             <div className="flex h-8 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-[#F8FAFC] px-3">
-                <span className="text-xs font-semibold tracking-[-0.01em] text-slate-800">
-                    Endpoint Security &amp; Audit Telemetry
-                </span>
-                {auditLogs.length > 0 && (
-                    <button
-                        type="button"
-                        onClick={onClearLogs}
-                        className="text-[11px] font-medium text-slate-500 hover:text-slate-900"
-                    >
-                        Clear
-                    </button>
-                )}
-            </div>
-
-            {/* Compact telemetry status strip */}
-            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 border-b border-[#E2E8F0] px-3 py-1.5 text-[11px] text-slate-600">
-                <span className="inline-flex items-center gap-1.5">
-                    <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                            screenBlackout ? "bg-[#059669]" : "bg-slate-400"
-                        }`}
-                    />
-                    Capture Blackout:{" "}
-                    <strong className="text-slate-800">
-                        {screenBlackout ? "Active" : "Off"}
-                    </strong>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                    <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                            clipboardGuard ? "bg-[#059669]" : "bg-slate-400"
-                        }`}
-                    />
-                    Clipboard Guard:{" "}
-                    <strong className="text-slate-800">
-                        {clipboardGuard ? "Active" : "Off"}
-                    </strong>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                    <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                            lockdownOpen
-                                ? "bg-[#DC2626]"
-                                : watchdogActive
-                                  ? "bg-[#059669]"
-                                  : "bg-slate-400"
-                        }`}
-                    />
-                    Watchdog:{" "}
-                    <strong className={lockdownOpen ? "text-[#DC2626]" : "text-slate-800"}>
-                        {lockdownOpen ? "Blocked" : watchdogActive ? "Active" : "Paused"}
-                    </strong>
-                </span>
-                {kioskPin && (
-                    <span className="inline-flex items-center gap-1.5">
-                        <span className="h-1.5 w-1.5 rounded-full bg-blue-600" />
-                        Kiosk: <strong className="text-slate-800">Pinned</strong>
+                <div className="flex items-center gap-1.5">
+                    <ShieldCheck className="h-3.5 w-3.5 text-[#059669]" />
+                    <span className="text-xs font-semibold tracking-[-0.01em] text-slate-800">
+                        System Isolation &amp; Process Guard
                     </span>
-                )}
+                </div>
+                <span
+                    className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        sessionLockActive
+                            ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]"
+                            : "border-slate-200 bg-slate-100 text-slate-500"
+                    }`}
+                >
+                    {sessionLockActive ? "ENFORCED" : "PAUSED"}
+                </span>
             </div>
 
-            {/* Live Scrolling Audit Log */}
-            <div className="flex-1 overflow-auto bg-[#F8FAFC]/50 px-3 py-1.5 font-mono text-[11px]">
-                {auditLogs.length === 0 ? (
-                    <p className="py-4 text-center text-slate-400">
-                        Telemetry stream ready. Keystroke mismatches &amp; Win32 DLP events log here.
-                    </p>
-                ) : (
-                    <div className="space-y-1">
-                        {auditLogs.map((log) => (
-                            <div key={log.id} className="truncate">
+            {/* Active Rules List + Recent Blocked Events */}
+            <div className="flex-1 overflow-auto px-3 py-2">
+                <div className="divide-y divide-slate-100">
+                    {ISOLATION_RULES.map((rule) => {
+                        const Icon = rule.icon;
+                        const badgeCls =
+                            rule.tone === "emerald"
+                                ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]"
+                                : rule.tone === "amber"
+                                  ? "border-amber-200 bg-amber-50 text-amber-800"
+                                  : "border-red-200 bg-red-50 text-[#DC2626]";
+                        const iconCls =
+                            rule.tone === "emerald"
+                                ? "text-[#059669]"
+                                : rule.tone === "amber"
+                                  ? "text-amber-600"
+                                  : "text-[#DC2626]";
+
+                        return (
+                            <div
+                                key={rule.label}
+                                className="flex items-center justify-between gap-2 py-1 text-[11px]"
+                            >
+                                <span className="flex min-w-0 items-center gap-1.5 text-slate-700">
+                                    <Icon className={`h-3 w-3 shrink-0 ${iconCls}`} />
+                                    <span className="truncate">{rule.label}</span>
+                                </span>
                                 <span
-                                    className={
-                                        log.kind === "TYPO"
-                                            ? "font-semibold text-[#DC2626]"
-                                            : log.kind === "SECURITY"
-                                              ? "font-semibold text-amber-700"
-                                              : "font-semibold text-[#059669]"
-                                    }
+                                    className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold ${badgeCls}`}
                                 >
-                                    [{log.timestamp}]
-                                </span>{" "}
-                                <span className="text-slate-700">{log.detail}</span>
+                                    {rule.badge}
+                                </span>
+                            </div>
+                        );
+                    })}
+                </div>
+
+                {blockedEvents.length > 0 && (
+                    <div className="mt-2 space-y-1 border-t border-slate-200 pt-1.5">
+                        {blockedEvents.slice(0, 3).map((ev) => (
+                            <div
+                                key={ev.id}
+                                className="flex items-center justify-between rounded bg-red-50/70 px-2 py-1 text-[11px] text-red-800"
+                            >
+                                <span className="truncate font-medium">
+                                    Blocked {ev.appName} at {ev.timestamp} — Session Protected
+                                </span>
                             </div>
                         ))}
                     </div>
                 )}
             </div>
 
-            {/* Discreet Telemetry Footer */}
-            <div className="flex h-6 shrink-0 items-center justify-between border-t border-[#E2E8F0] bg-[#F8FAFC] px-3 text-[10px] text-slate-500">
-                <span className="font-mono">
-                    Blocklist: SnippingTool.exe, Discord.exe, Telegram.exe
-                </span>
+            {/* Footer Action */}
+            <div className="flex h-7 shrink-0 items-center justify-end border-t border-[#E2E8F0] bg-[#F8FAFC] px-3">
                 <button
                     type="button"
-                    onClick={onTestLockdown}
-                    className="font-medium text-slate-500 underline decoration-slate-300 underline-offset-2 transition hover:text-[#DC2626] hover:decoration-[#DC2626]"
+                    onClick={onTestExternalAppBlock}
+                    className="text-[11px] font-medium text-slate-600 underline decoration-slate-300 underline-offset-2 transition hover:text-[#DC2626] hover:decoration-[#DC2626]"
                 >
-                    Test Lockdown
+                    Test External App Block
                 </button>
             </div>
         </section>

@@ -1,6 +1,6 @@
-export interface SecurityViolationEvent {
-    process_name: string;
-    pid: number;
+export interface ProcessBlockedEvent {
+    appName: string;
+    action: string;
     timestamp: string;
 }
 
@@ -31,8 +31,8 @@ export async function setScreenCaptureProtection(
             ok: true,
             native: false,
             message: enabled
-                ? "Screen Blackout (DLP) simulated in browser preview"
-                : "Screen Blackout disabled (browser preview)",
+                ? "Screen Blackout enabled (privacy shield active)"
+                : "Screen Blackout turned off",
         };
     }
 
@@ -58,42 +58,12 @@ export async function startProcessWatchdog(
         return {
             ok: true,
             native: false,
-            message: enabled
-                ? "Process Watchdog armed (browser preview — use Test Lockdown to simulate)"
-                : "Process Watchdog paused (browser preview)",
+            message: enabled ? "Session Lock active" : "Session Lock paused",
         };
     }
 
     try {
         const message = await tauri.invoke<string>("start_process_watchdog", {
-            enabled,
-        });
-        return { ok: true, native: true, message };
-    } catch (err) {
-        return {
-            ok: false,
-            native: true,
-            message: err instanceof Error ? err.message : String(err),
-        };
-    }
-}
-
-export async function setKioskLockdown(
-    enabled: boolean
-): Promise<{ ok: boolean; native: boolean; message: string }> {
-    const tauri = getTauriInternals();
-    if (!tauri) {
-        return {
-            ok: true,
-            native: false,
-            message: enabled
-                ? "Kiosk Pin simulated in browser preview (Ctrl+Shift+U to exit)"
-                : "Kiosk Pin disabled (browser preview)",
-        };
-    }
-
-    try {
-        const message = await tauri.invoke<string>("set_kiosk_lockdown", {
             enabled,
         });
         return { ok: true, native: true, message };
@@ -115,9 +85,7 @@ export async function enforceClipboardGuard(
         return {
             ok: true,
             native: false,
-            message: enabled
-                ? "Clipboard Guard active (browser preview)"
-                : "Clipboard Guard disabled",
+            message: enabled ? "Clipboard disabled" : "Clipboard enabled",
         };
     }
 

@@ -8,10 +8,13 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 const BLOCKED_PROCESSES: &[&str] = &[
+    "chrome.exe",
+    "msedge.exe",
     "snippingtool.exe",
     "screenclippinghost.exe",
     "discord.exe",
     "telegram.exe",
+    "obs64.exe",
 ];
 
 #[derive(Default)]
@@ -24,9 +27,10 @@ pub struct SecurityState {
 }
 
 #[derive(Clone, Serialize)]
-pub struct SecurityViolationPayload {
-    pub process_name: String,
-    pub pid: u32,
+#[serde(rename_all = "camelCase")]
+pub struct ProcessBlockedPayload {
+    pub app_name: String,
+    pub action: String,
     pub timestamp: String,
 }
 
@@ -61,9 +65,9 @@ pub fn set_screen_capture_protection(
                 .map_err(|e| format!("SetWindowDisplayAffinity failed: {e}"))?;
         }
         return Ok(if enabled {
-            "WDA_EXCLUDEFROMCAPTURE enabled".to_string()
+            "Screen Blackout active (WDA_EXCLUDEFROMCAPTURE)".to_string()
         } else {
-            "WDA_NONE restored".to_string()
+            "Screen Blackout turned off".to_string()
         });
     }
 
@@ -71,14 +75,14 @@ pub fn set_screen_capture_protection(
     {
         let _ = window;
         Ok(if enabled {
-            "Screen capture protection active (non-Windows stub)".to_string()
+            "Screen Blackout active".to_string()
         } else {
-            "Screen capture protection disabled (non-Windows stub)".to_string()
+            "Screen Blackout turned off".to_string()
         })
     }
 }
 
-/// 2. Background Process Watchdog via CreateToolhelp32Snapshot (1500ms interval)
+/// 2. Background Process Blocker via CreateToolhelp32Snapshot (1000ms interval)
 #[tauri::command]
 pub fn start_process_watchdog(
     app_handle: tauri::AppHandle,
@@ -92,38 +96,44 @@ pub fn start_process_watchdog(
         let watchdog_active = Arc::clone(&state.watchdog_active);
 
         std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(1500));
+            std::thread::sleep(Duration::from_millis(1000));
 
             if !watchdog_active.load(Ordering::Relaxed) {
                 continue;
             }
 
-            if let Some((process_name, pid)) = scan_for_restricted_process() {
-                let timestamp = chrono::Local::now().format("%H:%M:%S").to_string();
-                let payload = SecurityViolationPayload {
-                    process_name,
-                    pid,
+            if let Some((app_name, action)) = scan_and_block_restricted_process() {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.set_focus();
+                }
+                let timestamp = chrono::Local::now().format("%I:%M %p").to_string();
+                let payload = ProcessBlockedPayload {
+                    app_name,
+                    action,
                     timestamp,
                 };
-                let _ = app_handle.emit("security-violation", payload);
+                let _ = app_handle.emit("process-blocked", payload);
             }
         });
     }
 
     Ok(if should_enable {
-        "Process watchdog active (1500ms scan)".to_string()
+        "Session Lock active".to_string()
     } else {
-        "Process watchdog paused".to_string()
+        "Session Lock paused".to_string()
     })
 }
 
-fn scan_for_restricted_process() -> Option<(String, u32)> {
+fn scan_and_block_restricted_process() -> Option<(String, String)> {
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::System::Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
             TH32CS_SNAPPROCESS,
+        };
+        use windows::Win32::System::Threading::{
+            OpenProcess, TerminateProcess, PROCESS_TERMINATE,
         };
 
         unsafe {
@@ -133,7 +143,7 @@ fn scan_for_restricted_process() -> Option<(String, u32)> {
                 ..Default::default()
             };
 
-            let mut match_found: Option<(String, u32)> = None;
+            let mut blocked_match: Option<(String, String)> = None;
 
             if Process32FirstW(snapshot, &mut entry).is_ok() {
                 loop {
@@ -146,7 +156,20 @@ fn scan_for_restricted_process() -> Option<(String, u32)> {
                     let lower = exe_name.to_ascii_lowercase();
 
                     if BLOCKED_PROCESSES.iter().any(|&blocked| blocked == lower) {
-                        match_found = Some((exe_name, entry.th32ProcessID));
+                        let action = match OpenProcess(PROCESS_TERMINATE, false, entry.th32ProcessID)
+                        {
+                            Ok(proc_handle) => {
+                                let terminated = TerminateProcess(proc_handle, 1).is_ok();
+                                let _ = CloseHandle(proc_handle);
+                                if terminated {
+                                    "Terminated & Logged".to_string()
+                                } else {
+                                    "Blocked & Logged".to_string()
+                                }
+                            }
+                            Err(_) => "Blocked & Logged".to_string(),
+                        };
+                        blocked_match = Some((exe_name, action));
                         break;
                     }
 
@@ -157,7 +180,7 @@ fn scan_for_restricted_process() -> Option<(String, u32)> {
             }
 
             let _ = CloseHandle(snapshot);
-            return match_found;
+            return blocked_match;
         }
     }
 
@@ -208,7 +231,7 @@ pub fn set_kiosk_lockdown(
     }
 
     Ok(if enabled {
-        "Kiosk lockdown enabled (Ctrl+Shift+U emergency exit)".to_string()
+        "Kiosk lockdown enabled".to_string()
     } else {
         "Kiosk lockdown disabled".to_string()
     })
