@@ -8,8 +8,6 @@ import {
     DollarSign,
     Menu,
     X,
-    Instagram,
-    Linkedin,
     Layers,
     LayoutTemplate,
     CreditCard,
@@ -30,6 +28,7 @@ import {
     Zap,
     FileText
 } from "lucide-react";
+import { Instagram, Linkedin } from "@/components/icons/BrandIcons";
 import { cn } from "@/lib/utils";
 import { useRouter, usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";

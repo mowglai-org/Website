@@ -1,6 +1,7 @@
 "use client";
 
-import { Github, Mail, Linkedin, Globe } from "lucide-react";
+import { Mail, Globe } from "lucide-react";
+import { Github, Linkedin } from "@/components/icons/BrandIcons";
 import { motion } from "framer-motion";
 // import { cn } from "@/lib/utils";
 import NextImage from "next/image";

@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { Construction, Clock, ArrowLeft, Sparkles, Mail, Phone, MessageCircle, Instagram, Linkedin } from "lucide-react";
+import { Construction, Clock, ArrowLeft, Sparkles, Mail, Phone, MessageCircle } from "lucide-react";
+import { Instagram, Linkedin } from "@/components/icons/BrandIcons";
 import Link from "next/link";
 import StarryBackground from "./StarryBackground";
 import CustomCursor from "./CustomCursor";
