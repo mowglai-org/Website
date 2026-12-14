@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, FileJson, Table2 } from "lucide-react";
+import { Download, FileJson } from "lucide-react";
 import { MasterSummaryRow } from "@/lib/secure-qa/types";
 
 interface MasterSummaryGridProps {
@@ -11,12 +11,12 @@ export function MasterSummaryGrid({ rows }: MasterSummaryGridProps) {
     const handleExportCsv = () => {
         const headers = [
             "Record ID",
-            "Applicant Name",
-            "Loan Valuation",
-            "Typos Caught & Fixed",
-            "Entry Mode",
-            "Verification Status",
-            "Timestamp",
+            "Applicant",
+            "Appraised Value",
+            "Typos Caught",
+            "Mode",
+            "Status",
+            "Committed At",
         ];
         const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
         const lines = rows.map((r) =>
@@ -46,9 +46,7 @@ export function MasterSummaryGrid({ rows }: MasterSummaryGridProps) {
     };
 
     const handleExportJson = () => {
-        const blob = new Blob([JSON.stringify(rows, null, 2)], {
-            type: "application/json",
-        });
+        const blob = new Blob([JSON.stringify(rows, null, 2)], { type: "application/json" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
@@ -60,86 +58,85 @@ export function MasterSummaryGrid({ rows }: MasterSummaryGridProps) {
     };
 
     return (
-        <section className="overflow-hidden rounded-xl border border-[#1E293B] bg-[#111827] shadow-xl">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] bg-[#0B0F17]/70 px-4 py-3">
-                <div className="flex items-center gap-2">
-                    <Table2 className="h-4 w-4 text-[#10B981]" />
-                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-                        Master Summary Grid ({rows.length} Verified)
-                    </h2>
-                </div>
+        <section className="flex h-full flex-col overflow-hidden bg-white">
+            <div className="flex h-8 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-[#F8FAFC] px-4">
+                <span className="text-xs font-semibold tracking-[-0.01em] text-slate-800">
+                    Master Summary Grid{" "}
+                    <span className="font-mono text-[11px] font-normal text-slate-500">
+                        ({rows.length})
+                    </span>
+                </span>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5">
                     <button
                         type="button"
                         disabled={rows.length === 0}
                         onClick={handleExportCsv}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E293B] bg-[#0B0F17] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-[#10B981]/50 disabled:opacity-40"
+                        className="inline-flex h-6 items-center gap-1 rounded border border-[#E2E8F0] bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                     >
-                        <Download className="h-3.5 w-3.5 text-[#10B981]" />
-                        Export Verified Batch (.CSV)
+                        <Download className="h-3 w-3" />
+                        Export CSV
                     </button>
                     <button
                         type="button"
                         disabled={rows.length === 0}
                         onClick={handleExportJson}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E293B] bg-[#0B0F17] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-[#10B981]/50 disabled:opacity-40"
+                        className="inline-flex h-6 items-center gap-1 rounded border border-[#E2E8F0] bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                     >
-                        <FileJson className="h-3.5 w-3.5 text-[#10B981]" />
-                        Export JSON Payload
+                        <FileJson className="h-3 w-3" />
+                        JSON
                     </button>
                 </div>
             </div>
 
-            {rows.length === 0 ? (
-                <p className="p-6 text-center text-xs text-slate-500">
-                    Verify all 3 tabs (or click &ldquo;Demo Quick-Fill Remaining&rdquo;) and click
-                    &ldquo;Verify &amp; Commit Record&rdquo; to populate the Master Summary Grid.
-                </p>
-            ) : (
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                        <thead className="border-b border-[#1E293B] bg-[#0B0F17]/50 text-[11px] uppercase text-slate-400">
+            <div className="flex-1 overflow-auto">
+                {rows.length === 0 ? (
+                    <div className="flex h-full items-center justify-center p-4 text-center text-xs text-slate-400">
+                        Complete all 3 intake tabs and click &ldquo;Verify &amp; Commit Record&rdquo; to append to the Master Summary Grid.
+                    </div>
+                ) : (
+                    <table className="w-full text-left text-[12px]">
+                        <thead className="sticky top-0 border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-medium text-slate-500">
                             <tr>
-                                <th className="px-4 py-2.5">Record ID</th>
-                                <th className="px-4 py-2.5">Applicant Name</th>
-                                <th className="px-4 py-2.5">Loan Valuation</th>
-                                <th className="px-4 py-2.5">Typos Caught &amp; Fixed</th>
-                                <th className="px-4 py-2.5">Entry Mode</th>
-                                <th className="px-4 py-2.5">Verification Status</th>
-                                <th className="px-4 py-2.5">Timestamp</th>
+                                <th className="px-3 py-1.5">Record ID</th>
+                                <th className="px-3 py-1.5">Applicant</th>
+                                <th className="px-3 py-1.5">Appraised Value</th>
+                                <th className="px-3 py-1.5">Typos Caught</th>
+                                <th className="px-3 py-1.5">Mode</th>
+                                <th className="px-3 py-1.5">Status</th>
+                                <th className="px-3 py-1.5">Committed At</th>
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-[#1E293B] font-mono">
+                        <tbody className="divide-y divide-[#E2E8F0]">
                             {rows.map((row) => (
-                                <tr key={row.id} className="hover:bg-white/[0.02]">
-                                    <td className="px-4 py-2.5 font-bold text-[#10B981]">
+                                <tr key={row.id} className="hover:bg-slate-50">
+                                    <td className="px-3 py-1.5 font-mono font-semibold text-slate-900">
                                         #{row.recordId}
                                     </td>
-                                    <td className="px-4 py-2.5 font-sans font-medium text-white">
+                                    <td className="px-3 py-1.5 font-medium text-slate-800">
                                         {row.applicantName}
                                     </td>
-                                    <td className="px-4 py-2.5 text-slate-200">
+                                    <td className="px-3 py-1.5 font-mono text-slate-700">
                                         {row.loanValuation}
                                     </td>
-                                    <td className="px-4 py-2.5 text-[#F59E0B]">
+                                    <td className="px-3 py-1.5 font-mono text-slate-700">
                                         {row.typosCaught}
                                     </td>
-                                    <td className="px-4 py-2.5 font-sans text-slate-300">
-                                        {row.entryMode}
-                                    </td>
-                                    <td className="px-4 py-2.5">
-                                        <span className="rounded-full bg-[#10B981]/15 px-2 py-0.5 text-[10px] font-semibold text-[#10B981]">
+                                    <td className="px-3 py-1.5 text-slate-600">{row.entryMode}</td>
+                                    <td className="px-3 py-1.5">
+                                        <span className="inline-flex rounded border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#059669]">
                                             {row.status}
                                         </span>
                                     </td>
-                                    <td className="px-4 py-2.5 text-slate-400">{row.timestamp}</td>
+                                    <td className="px-3 py-1.5 font-mono text-slate-500">
+                                        {row.timestamp}
+                                    </td>
                                 </tr>
                             ))}
                         </tbody>
                     </table>
-                </div>
-            )}
+                )}
+            </div>
         </section>
     );
 }

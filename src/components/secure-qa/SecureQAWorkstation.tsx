@@ -140,7 +140,7 @@ export function SecureQAWorkstation() {
             enteredValue: "chrome.exe",
             discrepancyIndex: 0,
             kind: "SECURITY",
-            detail: `SECURITY LOCKDOWN (${inc}): Unauthorized process detected (chrome.exe)`,
+            detail: `Workstation Locked (${inc}): Unauthorized process chrome.exe`,
         });
     }, [activeRecord.recordId, appendAuditLog, playDoubleWarning, stopAutoType]);
 
@@ -203,7 +203,7 @@ export function SecureQAWorkstation() {
                     enteredValue: nextValue,
                     discrepancyIndex: pos,
                     kind: "TYPO",
-                    detail: `Field: ${def?.label || fieldKey} | Pos ${pos}: '${typedChar}' != '${expChar}'`,
+                    detail: `${def?.label || fieldKey} | Pos ${pos}: '${typedChar}' != '${expChar}'`,
                 });
             } else {
                 setLastKeyMismatch(false);
@@ -332,7 +332,7 @@ export function SecureQAWorkstation() {
             enteredValue: "100% Exact Match",
             discrepancyIndex: -1,
             kind: "VERIFIED",
-            detail: `Committed Record #${activeRecord.recordId} (${activeRecord.fields.fullName}) — ${recordTypoCount} typos caught`,
+            detail: `Committed #${activeRecord.recordId} (${activeRecord.fields.fullName})`,
         });
 
         const curIdx = MOCK_MORTGAGE_RECORDS.findIndex((r) => r.recordId === activeRecordId);
@@ -346,7 +346,8 @@ export function SecureQAWorkstation() {
             : Math.max(0, ((totalKeystrokes - totalTypos) / totalKeystrokes) * 100).toFixed(1);
 
     return (
-        <div className="min-h-screen bg-[#0B0F17] text-slate-100 selection:bg-[#10B981]/30 selection:text-emerald-200">
+        <div className="flex min-h-screen w-full flex-col bg-[#F8FAFC] text-slate-900 lg:h-screen lg:overflow-hidden">
+            {/* 44px Top Utility Bar */}
             <TopBar
                 records={MOCK_MORTGAGE_RECORDS}
                 activeRecordId={activeRecordId}
@@ -354,70 +355,73 @@ export function SecureQAWorkstation() {
                 accuracyPct={accuracyPct}
                 muted={muted}
                 onToggleMute={toggleMute}
-                onTestBeep={playErrorBeep}
                 lockdownOpen={lockdownOpen}
                 onTestPrintScreen={handleTestPrintScreen}
                 onTestRestrictedApp={handleTestRestrictedApp}
             />
 
-            {/* PrintScreen Block Toast */}
+            {/* Screen Capture Block Toast */}
             {toastMsg && (
-                <div className="fixed right-4 top-16 z-40 flex items-center gap-2 rounded-xl border border-[#F59E0B]/50 bg-[#111827] px-4 py-3 font-mono text-xs text-[#F59E0B] shadow-2xl">
-                    <MonitorOff className="h-4 w-4 shrink-0" />
+                <div className="fixed right-4 top-14 z-40 flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2 font-mono text-xs text-amber-900 shadow-lg">
+                    <MonitorOff className="h-3.5 w-3.5 shrink-0 text-amber-700" />
                     <span>{toastMsg}</span>
                 </div>
             )}
 
-            <main className="mx-auto max-w-[1520px] space-y-5 p-4 sm:p-6">
-                {/* Split-Screen Workstation: Left 45% (5/12) + Right 55% (7/12) */}
-                <div className="grid gap-5 lg:grid-cols-12">
-                    <div className="lg:col-span-5">
-                        <SourceDocumentViewer
-                            activeRecord={activeRecord}
-                            focusedField={focusedField}
-                        />
-                    </div>
-
-                    <div className="flex flex-col gap-5 lg:col-span-7">
-                        <DataEntryForm
-                            activeRecord={activeRecord}
-                            activeTab={activeTab}
-                            onSelectTab={setActiveTab}
-                            entryMode={entryMode}
-                            onChangeEntryMode={(mode) => {
-                                stopAutoType();
-                                setEntryMode(mode);
-                                if (mode === "assist") setShowKeyboard(true);
-                            }}
-                            showKeyboard={showKeyboard}
-                            onToggleKeyboard={() => setShowKeyboard((k) => !k)}
-                            autoTyping={autoTyping}
-                            onToggleAutoTypeCurrentTab={handleToggleAutoTypeCurrentTab}
-                            onClearTab={handleClearTab}
-                            onQuickFillRemaining={handleQuickFillRemaining}
-                            formValues={formValues}
-                            fieldStatuses={fieldStatuses}
-                            focusedField={focusedField}
-                            onFocusField={setFocusedField}
-                            onFieldChange={handleFieldChange}
-                            lastKey={lastKey}
-                            lastKeyMismatch={lastKeyMismatch}
-                            onVirtualKeyPress={handleVirtualKeyPress}
-                            verifiedCount={verifiedCount}
-                            typosCaughtInRecord={recordTypoCount}
-                            onCommitRecord={handleCommitRecord}
-                        />
-
-                        <SecurityMonitorPanel
-                            auditLogs={auditLogs}
-                            onClearLogs={() => setAuditLogs([])}
-                            lockdownOpen={lockdownOpen}
-                        />
-                    </div>
+            {/* Main Workspace Split: calc(100vh - 224px) -> 44% Left / 56% Right */}
+            <div className="flex flex-1 flex-col divide-y divide-[#E2E8F0] lg:h-[calc(100vh-224px)] lg:flex-row lg:divide-x lg:divide-y-0 lg:overflow-hidden">
+                <div className="w-full lg:h-full lg:w-[44%]">
+                    <SourceDocumentViewer
+                        activeRecord={activeRecord}
+                        focusedField={focusedField}
+                    />
                 </div>
 
-                <MasterSummaryGrid rows={summaryGrid} />
-            </main>
+                <div className="w-full lg:h-full lg:w-[56%]">
+                    <DataEntryForm
+                        activeRecord={activeRecord}
+                        activeTab={activeTab}
+                        onSelectTab={setActiveTab}
+                        entryMode={entryMode}
+                        onChangeEntryMode={(mode) => {
+                            stopAutoType();
+                            setEntryMode(mode);
+                            if (mode === "assist") setShowKeyboard(true);
+                        }}
+                        showKeyboard={showKeyboard}
+                        onToggleKeyboard={() => setShowKeyboard((k) => !k)}
+                        autoTyping={autoTyping}
+                        onToggleAutoTypeCurrentTab={handleToggleAutoTypeCurrentTab}
+                        onClearTab={handleClearTab}
+                        onQuickFillRemaining={handleQuickFillRemaining}
+                        formValues={formValues}
+                        fieldStatuses={fieldStatuses}
+                        focusedField={focusedField}
+                        onFocusField={setFocusedField}
+                        onFieldChange={handleFieldChange}
+                        lastKey={lastKey}
+                        lastKeyMismatch={lastKeyMismatch}
+                        onVirtualKeyPress={handleVirtualKeyPress}
+                        verifiedCount={verifiedCount}
+                        typosCaughtInRecord={recordTypoCount}
+                        onCommitRecord={handleCommitRecord}
+                    />
+                </div>
+            </div>
+
+            {/* Bottom Dock (180px height on desktop): Split 65% / 35% */}
+            <div className="flex shrink-0 flex-col divide-y divide-[#E2E8F0] border-t border-[#E2E8F0] bg-white lg:h-[180px] lg:flex-row lg:divide-x lg:divide-y-0">
+                <div className="w-full lg:h-full lg:w-[65%]">
+                    <MasterSummaryGrid rows={summaryGrid} />
+                </div>
+                <div className="w-full lg:h-full lg:w-[35%]">
+                    <SecurityMonitorPanel
+                        auditLogs={auditLogs}
+                        onClearLogs={() => setAuditLogs([])}
+                        lockdownOpen={lockdownOpen}
+                    />
+                </div>
+            </div>
 
             <LockdownModal
                 open={lockdownOpen}

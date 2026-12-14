@@ -1,7 +1,5 @@
 "use client";
 
-import { Keyboard } from "lucide-react";
-
 const KEY_ROWS = [
     ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "/"],
     ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "@", "."],
@@ -27,23 +25,19 @@ export function VirtualKeyboard({
     const normalizedLast = lastKey ? (lastKey === " " ? "SPACE" : lastKey.toUpperCase()) : null;
 
     return (
-        <div className="rounded-xl border border-[#1E293B] bg-[#0B0F17] p-3.5">
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2">
-                    <Keyboard className="h-4 w-4 text-[#10B981]" />
-                    <span className="font-semibold text-slate-200">Virtual On-Screen Keyboard</span>
-                    <span className="rounded border border-[#1E293B] bg-[#111827] px-2 py-0.5 font-mono text-[10px] text-slate-400">
-                        Target: {activeFieldLabel}
-                    </span>
-                </div>
+        <div className="border-t border-[#E2E8F0] bg-[#F1F5F9] px-3 py-2.5">
+            <div className="mb-2 flex items-center justify-between text-[11px] text-slate-600">
+                <span>
+                    Virtual Input Target: <strong className="text-slate-900">{activeFieldLabel}</strong>
+                </span>
                 {autoTyping && (
-                    <span className="rounded-full bg-[#F59E0B]/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#F59E0B]">
-                        AUTO-TYPING STREAM ACTIVE
+                    <span className="font-mono text-[10px] font-semibold uppercase text-amber-700">
+                        Auto-Assist Active
                     </span>
                 )}
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1">
                 {KEY_ROWS.map((row, rIdx) => (
                     <div key={rIdx} className="flex flex-wrap justify-center gap-1">
                         {row.map((k) => {
@@ -54,14 +48,14 @@ export function VirtualKeyboard({
                                     key={k}
                                     type="button"
                                     onClick={() => onVirtualKeyPress(k)}
-                                    className={`h-8 rounded-md border px-2 font-mono text-[11px] font-semibold transition sm:h-9 ${
-                                        isWide ? "min-w-[68px] px-3" : "min-w-[28px] sm:min-w-[32px]"
+                                    className={`h-7 rounded border px-2 font-mono text-[11px] font-medium shadow-[0_1px_0_0_#CBD5E1] transition active:translate-y-[1px] active:shadow-none ${
+                                        isWide ? "min-w-[60px] px-3" : "min-w-[26px] sm:min-w-[30px]"
                                     } ${
                                         isActive
                                             ? lastKeyMismatch
-                                                ? "border-[#EF4444] bg-[#EF4444] text-white"
-                                                : "border-[#10B981] bg-[#10B981] text-[#0B0F17]"
-                                            : "border-[#1E293B] bg-[#111827] text-slate-300 hover:border-slate-600 hover:text-white"
+                                                ? "border-[#DC2626] bg-[#FEF2F2] text-[#DC2626]"
+                                                : "border-[#059669] bg-[#ECFDF5] text-[#059669]"
+                                            : "border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
                                     }`}
                                 >
                                     {k === "SPACE" ? "SPACE" : k === "BACK" ? "⌫" : k}

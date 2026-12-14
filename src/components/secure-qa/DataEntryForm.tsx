@@ -1,13 +1,10 @@
 "use client";
 
 import {
-    AlertTriangle,
-    ArrowLeft,
-    ArrowRight,
     CheckCircle2,
-    Eraser,
     Keyboard,
     Play,
+    RotateCcw,
     Sparkles,
     Square,
 } from "lucide-react";
@@ -21,10 +18,10 @@ import {
 import { CharValidationResult } from "@/lib/secure-qa/validator";
 import { VirtualKeyboard } from "./VirtualKeyboard";
 
-const TABS: Array<{ key: IntakeTabKey; label: string }> = [
-    { key: "personal", label: "Personal Information" },
-    { key: "asset", label: "Asset Information" },
-    { key: "official", label: "Official Information" },
+const TABS: Array<{ key: IntakeTabKey; num: string; label: string }> = [
+    { key: "personal", num: "1", label: "Personal Information" },
+    { key: "asset", num: "2", label: "Asset Information" },
+    { key: "official", num: "3", label: "Official Information" },
 ];
 
 interface DataEntryFormProps {
@@ -82,87 +79,97 @@ export function DataEntryForm({
         FIELD_DEFINITIONS.find((d) => d.key === focusedField) || FIELD_DEFINITIONS[0];
 
     const allVerified = verifiedCount === FIELD_DEFINITIONS.length;
+    const progressPct = Math.round((verifiedCount / FIELD_DEFINITIONS.length) * 100);
 
-    const tabVerifiedCount = (tab: IntakeTabKey) => {
+    const tabCount = (tab: IntakeTabKey) => {
         const defs = FIELD_DEFINITIONS.filter((d) => d.tab === tab);
         const done = defs.filter((d) => fieldStatuses[d.key].status === "verified").length;
-        return `${done}/${defs.length} Verified`;
+        return `${done}/${defs.length}`;
     };
 
+    const focusedCheck = fieldStatuses[focusedField];
+    const focusedVal = formValues[focusedField];
+    const focusedExpected = activeRecord.fields[focusedField];
+    const focusedRemaining = Math.max(0, focusedExpected.length - focusedVal.length);
+
     return (
-        <section className="rounded-xl border border-[#1E293B] bg-[#111827] p-4 shadow-xl sm:p-5">
-            {/* Mode & Assist Toolbar */}
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3.5">
-                <div className="inline-flex rounded-lg border border-[#1E293B] bg-[#0B0F17] p-1 text-xs">
+        <section className="flex h-full flex-col overflow-hidden bg-white">
+            {/* Slim 40px Action Toolbar */}
+            <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F1F5F9] px-4">
+                <div className="inline-flex rounded border border-[#E2E8F0] bg-white p-0.5 text-[11px]">
                     <button
                         type="button"
                         onClick={() => onChangeEntryMode("manual")}
-                        className={`rounded-md px-3 py-1.5 font-semibold transition ${
+                        className={`rounded-sm px-2.5 py-1 font-medium transition ${
                             entryMode === "manual"
-                                ? "bg-[#10B981] text-[#0B0F17]"
-                                : "text-slate-400 hover:text-white"
+                                ? "bg-[#0F172A] text-white"
+                                : "text-slate-600 hover:text-slate-900"
                         }`}
                     >
-                        Manual Entry (Live Typo Guard)
+                        Manual Entry
                     </button>
                     <button
                         type="button"
                         onClick={() => onChangeEntryMode("assist")}
-                        className={`rounded-md px-3 py-1.5 font-semibold transition ${
+                        className={`rounded-sm px-2.5 py-1 font-medium transition ${
                             entryMode === "assist"
-                                ? "bg-[#10B981] text-[#0B0F17]"
-                                : "text-slate-400 hover:text-white"
+                                ? "bg-[#0F172A] text-white"
+                                : "text-slate-600 hover:text-slate-900"
                         }`}
                     >
-                        Auto-Assist / On-Screen Keyboard
+                        Auto-Assist &amp; Virtual Keyboard
                     </button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5">
                     <button
                         type="button"
                         onClick={onToggleAutoTypeCurrentTab}
-                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium transition ${
                             autoTyping
-                                ? "bg-[#F59E0B] text-[#0B0F17]"
-                                : "border border-[#10B981]/50 bg-[#10B981]/15 text-[#10B981] hover:bg-[#10B981]/25"
+                                ? "border-amber-300 bg-amber-50 text-amber-800"
+                                : "border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-50"
                         }`}
                     >
                         {autoTyping ? (
                             <>
-                                <Square className="h-3.5 w-3.5" />
-                                Stop Auto-Type
+                                <Square className="h-3 w-3" />
+                                Stop
                             </>
                         ) : (
                             <>
-                                <Play className="h-3.5 w-3.5" />
-                                Auto-Type Current Tab
+                                <Play className="h-3 w-3" />
+                                Auto-Fill Tab
                             </>
                         )}
                     </button>
 
                     <button
                         type="button"
-                        onClick={onClearTab}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#1E293B] bg-[#0B0F17] px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white"
+                        onClick={onToggleKeyboard}
+                        className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium transition ${
+                            showKeyboard
+                                ? "border-[#0F172A] bg-[#0F172A] text-white"
+                                : "border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
                     >
-                        <Eraser className="h-3.5 w-3.5" />
-                        Clear Tab
+                        <Keyboard className="h-3 w-3" />
+                        <span className="hidden sm:inline">Toggle Keyboard</span>
                     </button>
 
                     <button
                         type="button"
-                        onClick={onToggleKeyboard}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#1E293B] bg-[#0B0F17] px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white"
+                        onClick={onClearTab}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#E2E8F0] bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                        title="Reset Tab"
                     >
-                        <Keyboard className="h-3.5 w-3.5 text-[#10B981]" />
-                        {showKeyboard ? "Hide Keys" : "Keys"}
+                        <RotateCcw className="h-3.5 w-3.5" />
                     </button>
                 </div>
             </div>
 
-            {/* 3 Structured Form Tabs */}
-            <div className="mb-4 grid gap-2 sm:grid-cols-3">
+            {/* Clean Underline Sub-Tabs (36px) */}
+            <div className="flex h-9 shrink-0 items-center gap-6 border-b border-[#E2E8F0] bg-white px-4">
                 {TABS.map((tab) => {
                     const active = activeTab === tab.key;
                     return (
@@ -170,51 +177,50 @@ export function DataEntryForm({
                             key={tab.key}
                             type="button"
                             onClick={() => onSelectTab(tab.key)}
-                            className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition ${
+                            className={`flex h-full items-center gap-1.5 border-b-2 text-xs font-medium tracking-[-0.01em] transition ${
                                 active
-                                    ? "border-[#10B981] bg-[#10B981]/15 text-[#10B981]"
-                                    : "border-[#1E293B] bg-[#0B0F17] text-slate-400 hover:text-slate-200"
+                                    ? "border-[#0F172A] text-[#0F172A]"
+                                    : "border-transparent text-slate-500 hover:text-slate-800"
                             }`}
                         >
-                            <span className="truncate">{tab.label}</span>
-                            <span className="ml-2 shrink-0 rounded bg-[#111827] px-1.5 py-0.5 font-mono text-[10px]">
-                                {tabVerifiedCount(tab.key)}
+                            <span>
+                                {tab.num}. {tab.label}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-400">
+                                ({tabCount(tab.key)})
                             </span>
                         </button>
                     );
                 })}
             </div>
 
-            {/* Form Fields with Real-Time Character Diff Bar */}
-            <div className="grid gap-4 sm:grid-cols-2">
-                {activeTabDefs.map((def) => {
-                    const val = formValues[def.key];
-                    const expected = activeRecord.fields[def.key];
-                    const check = fieldStatuses[def.key];
-                    const isFocused = focusedField === def.key;
-                    const isMismatch = check.status === "mismatch";
-                    const isVerified = check.status === "verified";
-                    const isMatching = check.status === "matching";
-                    const remainingLen = Math.max(0, expected.length - val.length);
+            {/* Scrollable 2x2 Form Grid + Live Diff Bar */}
+            <div className="flex-1 overflow-y-auto p-4">
+                <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
+                    {activeTabDefs.map((def) => {
+                        const val = formValues[def.key];
+                        const check = fieldStatuses[def.key];
+                        const isMismatch = check.status === "mismatch";
+                        const isVerified = check.status === "verified";
 
-                    return (
-                        <div key={def.key} className="space-y-1.5">
-                            <div className="flex items-center justify-between text-xs">
-                                <label className="font-semibold text-slate-200">
-                                    {def.label}
-                                </label>
-                                {isVerified ? (
-                                    <span className="rounded bg-[#10B981]/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#10B981]">
-                                        VERIFIED
-                                    </span>
-                                ) : (
-                                    <span className="font-mono text-[10px] text-slate-500">
-                                        {def.ruleHint}
-                                    </span>
-                                )}
-                            </div>
+                        return (
+                            <div key={def.key} className="space-y-1">
+                                <div className="flex items-center justify-between">
+                                    <label className="text-[12px] font-medium tracking-[-0.01em] text-[#334155]">
+                                        {def.label}
+                                    </label>
+                                    {isVerified ? (
+                                        <span className="inline-flex items-center gap-1 rounded border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#059669]">
+                                            <CheckCircle2 className="h-2.5 w-2.5" />
+                                            Verified
+                                        </span>
+                                    ) : (
+                                        <span className="font-mono text-[10px] text-slate-400">
+                                            {def.ruleHint}
+                                        </span>
+                                    )}
+                                </div>
 
-                            <div className="relative">
                                 <input
                                     type="text"
                                     value={val}
@@ -223,115 +229,136 @@ export function DataEntryForm({
                                     onChange={(e) => onFieldChange(def.key, e.target.value)}
                                     spellCheck={false}
                                     autoComplete="off"
-                                    className={`w-full rounded-xl border bg-[#0B0F17] px-3.5 py-2.5 pr-9 font-mono text-sm text-white outline-none transition ${
+                                    className={`h-9 w-full rounded-md border bg-white px-3 font-mono text-[13px] text-slate-900 outline-none transition placeholder:text-slate-400 ${
                                         isMismatch
-                                            ? "border-[#EF4444] bg-[#EF44441A] ring-2 ring-[#EF4444]/30"
+                                            ? "border-[#DC2626] bg-[#FEF2F2] focus:ring-2 focus:ring-[#DC2626]/20"
                                             : isVerified
-                                              ? "border-[#10B981] ring-1 ring-[#10B981]/30"
-                                              : isMatching
-                                                ? "border-[#10B981]/50"
-                                                : "border-[#1E293B] focus:border-slate-500"
+                                              ? "border-[#059669] bg-[#ECFDF5]/40 focus:ring-2 focus:ring-[#059669]/20"
+                                              : "border-slate-300 focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20"
                                     }`}
                                 />
-                                {isVerified && (
-                                    <CheckCircle2 className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-[#10B981]" />
-                                )}
-                                {isMismatch && (
-                                    <AlertTriangle className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-[#EF4444]" />
+                            </div>
+                        );
+                    })}
+                </div>
+
+                {/* Live Character-by-Character QA Diff Strip (28px height below focused input) */}
+                <div className="mt-4">
+                    <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500">
+                        <span>
+                            Live Keystroke Inspector:{" "}
+                            <strong className="text-slate-700">{activeFieldDef.label}</strong>
+                        </span>
+                        {focusedCheck.status === "mismatch" && (
+                            <span className="font-mono font-semibold text-[#DC2626]">
+                                {focusedCheck.message}
+                            </span>
+                        )}
+                        {focusedCheck.status !== "mismatch" && focusedCheck.whitespaceIssue && (
+                            <span className="font-mono font-medium text-amber-700">
+                                {focusedCheck.whitespaceIssue}
+                            </span>
+                        )}
+                    </div>
+
+                    <div
+                        className={`flex min-h-[28px] items-center overflow-x-auto rounded-md border px-2.5 py-1 font-mono text-[13px] ${
+                            focusedCheck.status === "mismatch"
+                                ? "border-[#FCA5A5] bg-[#FEF2F2]"
+                                : focusedCheck.status === "verified" ||
+                                    focusedCheck.status === "matching"
+                                  ? "border-[#A7F3D0] bg-[#ECFDF5]"
+                                  : "border-[#E2E8F0] bg-[#F8FAFC]"
+                        }`}
+                    >
+                        {focusedCheck.charDiffs.length === 0 ? (
+                            <span className="text-xs text-slate-400">
+                                Ready for character-by-character verification...
+                            </span>
+                        ) : (
+                            <div className="flex flex-wrap items-center">
+                                {focusedCheck.charDiffs.map((cell) => (
+                                    <span
+                                        key={cell.index}
+                                        className={
+                                            cell.match
+                                                ? "text-[#059669]"
+                                                : "rounded-sm bg-[#FEE2E2] px-0.5 font-bold text-[#DC2626] underline decoration-[#DC2626]"
+                                        }
+                                    >
+                                        {cell.actual === " " ? "\u00A0" : cell.actual}
+                                    </span>
+                                ))}
+                                {focusedRemaining > 0 && (
+                                    <span className="ml-0.5 text-slate-400">
+                                        {"·".repeat(Math.min(20, focusedRemaining))}
+                                    </span>
                                 )}
                             </div>
-
-                            {/* Live Visual Character Diff Bar (always shown on focused or mismatched field) */}
-                            {(isFocused || isMismatch) && (
-                                <div className="rounded-lg border border-[#1E293B] bg-[#0B0F17] px-2.5 py-1.5 font-mono text-xs">
-                                    <div className="flex flex-wrap items-center gap-0.5 break-all">
-                                        {check.charDiffs.map((cell) => (
-                                            <span
-                                                key={cell.index}
-                                                className={
-                                                    cell.match
-                                                        ? "text-[#10B981]"
-                                                        : "rounded bg-[#EF44441A] px-0.5 font-bold text-[#EF4444] underline decoration-[#EF4444] decoration-2"
-                                                }
-                                            >
-                                                {cell.actual === " " ? "\u00A0" : cell.actual}
-                                            </span>
-                                        ))}
-                                        {remainingLen > 0 && (
-                                            <span className="text-slate-600">
-                                                {"•".repeat(Math.min(18, remainingLen))}
-                                            </span>
-                                        )}
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* Inline Callout */}
-                            <div className="min-h-[16px] font-mono text-[11px]">
-                                {isMismatch && (
-                                    <p className="font-semibold text-[#EF4444]">{check.message}</p>
-                                )}
-                                {!isMismatch && check.whitespaceIssue && (
-                                    <p className="text-[#F59E0B]">{check.whitespaceIssue}</p>
-                                )}
-                                {isMatching && !check.whitespaceIssue && (
-                                    <p className="text-slate-400">{check.message}</p>
-                                )}
-                            </div>
-                        </div>
-                    );
-                })}
+                        )}
+                    </div>
+                </div>
             </div>
 
-            {/* Interactive Virtual Keyboard */}
+            {/* Collapsible Virtual On-Screen Keyboard */}
             {(showKeyboard || entryMode === "assist") && (
-                <div className="mt-4">
-                    <VirtualKeyboard
-                        lastKey={lastKey}
-                        lastKeyMismatch={lastKeyMismatch}
-                        autoTyping={autoTyping}
-                        activeFieldLabel={activeFieldDef.label}
-                        onVirtualKeyPress={onVirtualKeyPress}
-                    />
-                </div>
+                <VirtualKeyboard
+                    lastKey={lastKey}
+                    lastKeyMismatch={lastKeyMismatch}
+                    autoTyping={autoTyping}
+                    activeFieldLabel={activeFieldDef.label}
+                    onVirtualKeyPress={onVirtualKeyPress}
+                />
             )}
 
-            {/* Tab Navigation & Record Commit Bar */}
-            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#1E293B] pt-4">
+            {/* Form Footer Bar (44px) */}
+            <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-4">
+                <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2">
+                        <div className="h-1.5 w-24 overflow-hidden rounded-full bg-slate-200">
+                            <div
+                                className="h-full bg-[#059669] transition-all"
+                                style={{ width: `${progressPct}%` }}
+                            />
+                        </div>
+                        <span className="font-mono text-[11px] font-medium text-slate-600">
+                            {verifiedCount} / 12 Verified
+                        </span>
+                    </div>
+                    <span className="hidden font-mono text-[11px] text-slate-500 sm:inline">
+                        Typos Intercepted:{" "}
+                        <strong className={typosCaughtInRecord > 0 ? "text-[#DC2626]" : "text-slate-700"}>
+                            {typosCaughtInRecord}
+                        </strong>
+                    </span>
+                </div>
+
                 <div className="flex items-center gap-2">
                     <button
                         type="button"
                         disabled={activeTabIndex <= 0}
                         onClick={() => onSelectTab(TABS[activeTabIndex - 1].key)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#1E293B] bg-[#0B0F17] px-3 py-2 text-xs font-medium text-slate-300 disabled:opacity-40"
+                        className="h-7 rounded border border-[#E2E8F0] bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                     >
-                        <ArrowLeft className="h-3.5 w-3.5" />
-                        Previous Tab
+                        Previous
                     </button>
                     <button
                         type="button"
                         disabled={activeTabIndex >= TABS.length - 1}
                         onClick={() => onSelectTab(TABS[activeTabIndex + 1].key)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#1E293B] bg-[#0B0F17] px-3 py-2 text-xs font-medium text-slate-300 disabled:opacity-40"
+                        className="h-7 rounded border border-[#E2E8F0] bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                     >
-                        Next Tab
-                        <ArrowRight className="h-3.5 w-3.5" />
+                        Next
                     </button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs text-slate-400">
-                        {verifiedCount}/12 • Typos: <strong className="text-[#EF4444]">{typosCaughtInRecord}</strong>
-                    </span>
 
                     {!allVerified && (
                         <button
                             type="button"
                             onClick={onQuickFillRemaining}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-xs font-semibold text-[#F59E0B] transition hover:bg-[#F59E0B]/20"
+                            className="hidden h-7 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:inline-flex"
                         >
-                            <Sparkles className="h-3.5 w-3.5" />
-                            Demo Quick-Fill Remaining
+                            <Sparkles className="h-3 w-3 text-amber-600" />
+                            Quick-Fill
                         </button>
                     )}
 
@@ -339,13 +366,8 @@ export function DataEntryForm({
                         type="button"
                         disabled={!allVerified}
                         onClick={onCommitRecord}
-                        className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition ${
-                            allVerified
-                                ? "bg-[#10B981] text-[#0B0F17] hover:opacity-90"
-                                : "cursor-not-allowed border border-[#1E293B] bg-[#0B0F17] text-slate-500"
-                        }`}
+                        className="h-7 rounded bg-[#0F172A] px-3 text-xs font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
                     >
-                        <CheckCircle2 className="h-4 w-4" />
                         Verify &amp; Commit Record
                     </button>
                 </div>
