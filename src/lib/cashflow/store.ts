@@ -73,6 +73,7 @@ export interface CashflowLoan {
     annualRatePct: number;
     interestModel: InterestModel;
     frequency: RepaymentFrequency;
+    durationDays?: number;
     totalInstallments: number;
     totalInterestPaise: number;
     totalPayablePaise: number;
@@ -472,6 +473,8 @@ export function createImmutableCustomer(
             principalInr: number;
             annualRatePct: number;
             tenureCount: number;
+            durationDays?: number;
+            fixedTotalReturnInr?: number;
             frequency: RepaymentFrequency;
             model: InterestModel;
         };
@@ -565,16 +568,21 @@ export function createImmutableCustomer(
     let nextTransactions = state.transactions;
     let loanSummary = "";
 
-    if (input.initialLoan && input.initialLoan.principalInr > 0 && input.initialLoan.tenureCount > 0) {
+    if (
+        input.initialLoan &&
+        input.initialLoan.principalInr > 0 &&
+        (input.initialLoan.tenureCount > 0 || (input.initialLoan.durationDays ?? 0) > 0)
+    ) {
         const calc = calculateLoanSchedule(input.initialLoan);
         const loanId = `loan-${Date.now()}`;
         const loan: CashflowLoan = {
             id: loanId,
             customerId,
             principalPaise: calc.principalPaise,
-            annualRatePct: input.initialLoan.annualRatePct,
+            annualRatePct: calc.impliedAnnualRatePct,
             interestModel: input.initialLoan.model,
             frequency: input.initialLoan.frequency,
+            durationDays: calc.effectiveDays,
             totalInstallments: calc.totalInstallments,
             totalInterestPaise: calc.totalInterestPaise,
             totalPayablePaise: calc.totalPayablePaise,
@@ -634,6 +642,8 @@ export function createLoanAndDisburse(
         principalInr: number;
         annualRatePct: number;
         tenureCount: number;
+        durationDays?: number;
+        fixedTotalReturnInr?: number;
         frequency: RepaymentFrequency;
         model: InterestModel;
         agentId: string;
@@ -649,9 +659,10 @@ export function createLoanAndDisburse(
         id: loanId,
         customerId: input.customerId,
         principalPaise: calc.principalPaise,
-        annualRatePct: input.annualRatePct,
+        annualRatePct: calc.impliedAnnualRatePct,
         interestModel: input.model,
         frequency: input.frequency,
+        durationDays: calc.effectiveDays,
         totalInstallments: calc.totalInstallments,
         totalInterestPaise: calc.totalInterestPaise,
         totalPayablePaise: calc.totalPayablePaise,

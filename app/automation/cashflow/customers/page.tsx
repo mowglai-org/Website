@@ -3,8 +3,14 @@
 import Link from "next/link";
 import { ChevronRight, Plus, ShieldAlert } from "lucide-react";
 import { CashflowShell } from "@/components/cashflow/CashflowShell";
+import { ReminderBadge } from "@/components/cashflow/ReminderBadge";
+import { reminderNameClasses, reminderRowClasses } from "@/lib/cashflow/reminderStyles";
 import { COPY } from "@/lib/cashflow/i18n";
-import { computeLoanBalanceStatus, formatInrFromPaise } from "@/lib/cashflow/math";
+import {
+    computeLoanBalanceStatus,
+    computeLoanReminderStatus,
+    formatInrFromPaise,
+} from "@/lib/cashflow/math";
 import { useCashflowApp } from "@/lib/cashflow/useCashflowApp";
 
 export default function CashflowCustomersPage() {
@@ -76,6 +82,9 @@ export default function CashflowCustomersPage() {
                         const bal = activeLoan
                             ? computeLoanBalanceStatus(activeLoan, state.transactions)
                             : null;
+                        const reminder = activeLoan
+                            ? computeLoanReminderStatus(activeLoan, state.transactions)
+                            : null;
                         const assignedAgent = state.agents.find((a) => a.id === c.allocatedAgentId);
 
                         return (
@@ -84,9 +93,11 @@ export default function CashflowCustomersPage() {
                                 className={`flex flex-wrap items-center justify-between gap-4 px-5 py-4 transition ${
                                     voided
                                         ? "opacity-50"
-                                        : isDark
-                                          ? "hover:bg-white/[0.03]"
-                                          : "hover:bg-black/[0.02]"
+                                        : reminder
+                                          ? reminderRowClasses(reminder.color, isDark)
+                                          : isDark
+                                            ? "hover:bg-white/[0.03]"
+                                            : "hover:bg-black/[0.02]"
                                 }`}
                             >
                                 <Link
@@ -111,16 +122,27 @@ export default function CashflowCustomersPage() {
                                         </div>
                                     )}
                                     <div className="min-w-0">
-                                        <p className="truncate text-sm font-semibold">
-                                            {c.fullName}{" "}
-                                            <span
-                                                className={`ml-1 font-mono text-xs font-normal ${
-                                                    isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <p
+                                                className={`truncate text-sm font-semibold ${
+                                                    reminder
+                                                        ? reminderNameClasses(reminder.color, isDark)
+                                                        : ""
                                                 }`}
                                             >
-                                                {c.customerId}
-                                            </span>
-                                        </p>
+                                                {c.fullName}{" "}
+                                                <span
+                                                    className={`ml-1 font-mono text-xs font-normal ${
+                                                        isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"
+                                                    }`}
+                                                >
+                                                    {c.customerId}
+                                                </span>
+                                            </p>
+                                            {reminder && !voided && (
+                                                <ReminderBadge reminder={reminder} isDark={isDark} />
+                                            )}
+                                        </div>
                                         <p className={`truncate text-xs ${mutedCls}`}>
                                             {c.city ? `${c.city}, ${c.stateName || ""}` : c.address} •{" "}
                                             {assignedAgent?.name || c.cellCode}

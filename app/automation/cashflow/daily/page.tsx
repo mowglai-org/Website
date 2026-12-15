@@ -22,9 +22,12 @@ import {
 import { CashflowCharts } from "@/components/cashflow/CashflowCharts";
 import { CashflowSelect } from "@/components/cashflow/CashflowSelect";
 import { CashflowShell } from "@/components/cashflow/CashflowShell";
+import { ReminderBadge } from "@/components/cashflow/ReminderBadge";
+import { reminderNameClasses, reminderRowClasses } from "@/lib/cashflow/reminderStyles";
 import { COPY } from "@/lib/cashflow/i18n";
 import {
     computeLoanBalanceStatus,
+    computeLoanReminderStatus,
     formatInrFromPaise,
     previewPaymentImpact,
 } from "@/lib/cashflow/math";
@@ -102,12 +105,23 @@ function CashflowDailyContent() {
             return {
                 todayCollected: 0,
                 todayDisbursed: 0,
+                totalCollected: 0,
                 outstanding: 0,
                 recoveryPct: 0,
                 agentCollectedToday: 0,
+                agentCollectedTotal: 0,
+                agentToBeCollected: 0,
                 branchCollectedToday: 0,
+                branchTotalCollected: 0,
+                branchToBeCollected: 0,
                 branchOverdue: 0,
                 branchUncollectedToday: 0,
+                orangeCount: 0,
+                redCount: 0,
+                branchOrangeCount: 0,
+                branchRedCount: 0,
+                agentOrangeCount: 0,
+                agentRedCount: 0,
                 agentUncollectedList: [] as Array<{
                     agentId: string;
                     agentName: string;
@@ -131,9 +145,37 @@ function CashflowDailyContent() {
         const recoveryPct =
             totalPayable > 0 ? Math.round((totalCollected / totalPayable) * 1000) / 10 : 0;
 
+        const agentCustIds = new Set(
+            state.customers
+                .filter(
+                    (c) =>
+                        c.allocatedAgentId === session.agentId &&
+                        c.clientStatus !== "SUPERSEDED"
+                )
+                .map((c) => c.customerId)
+        );
+        const agentLoans = state.loans.filter((l) => agentCustIds.has(l.customerId));
+        const agentCollectedTotal = agentLoans.reduce((s, l) => s + l.collectedPaise, 0);
+        const agentToBeCollected = Math.max(
+            0,
+            agentLoans.reduce((s, l) => s + l.totalPayablePaise, 0) - agentCollectedTotal
+        );
+
         const agentCollectedToday = todayTxs
             .filter((tx) => tx.txType === "COLLECTION" && tx.agentId === session.agentId)
             .reduce((s, tx) => s + tx.amountPaise, 0);
+
+        const branchCustIds = new Set(
+            state.customers
+                .filter((c) => c.cellCode === session.cellCode && c.clientStatus !== "SUPERSEDED")
+                .map((c) => c.customerId)
+        );
+        const branchLoans = state.loans.filter((l) => branchCustIds.has(l.customerId));
+        const branchTotalCollected = branchLoans.reduce((s, l) => s + l.collectedPaise, 0);
+        const branchToBeCollected = Math.max(
+            0,
+            branchLoans.reduce((s, l) => s + l.totalPayablePaise, 0) - branchTotalCollected
+        );
 
         const branchCollectedToday = todayTxs
             .filter((tx) => tx.txType === "COLLECTION" && tx.cellCode === session.cellCode)
@@ -142,6 +184,27 @@ function CashflowDailyContent() {
         const branchOverdue = state.customers.filter(
             (c) => c.cellCode === session.cellCode && c.clientStatus === "OVERDUE"
         ).length;
+
+        let orangeCount = 0;
+        let redCount = 0;
+        let branchOrangeCount = 0;
+        let branchRedCount = 0;
+        let agentOrangeCount = 0;
+        let agentRedCount = 0;
+
+        for (const l of state.loans) {
+            if (l.status === "CLOSED") continue;
+            const rem = computeLoanReminderStatus(l, state.transactions);
+            if (rem.color === "orange") {
+                orangeCount += 1;
+                if (branchCustIds.has(l.customerId)) branchOrangeCount += 1;
+                if (agentCustIds.has(l.customerId)) agentOrangeCount += 1;
+            } else if (rem.color === "red") {
+                redCount += 1;
+                if (branchCustIds.has(l.customerId)) branchRedCount += 1;
+                if (agentCustIds.has(l.customerId)) agentRedCount += 1;
+            }
+        }
 
         // Sub-Admin Alert: compute how much is NOT collected today and from which agent
         const branchAgentsList = state.agents.filter((a) => a.cellCode === session.cellCode);
@@ -188,12 +251,23 @@ function CashflowDailyContent() {
         return {
             todayCollected,
             todayDisbursed,
+            totalCollected,
             outstanding,
             recoveryPct,
             agentCollectedToday,
+            agentCollectedTotal,
+            agentToBeCollected,
             branchCollectedToday,
+            branchTotalCollected,
+            branchToBeCollected,
             branchOverdue,
             branchUncollectedToday,
+            orangeCount,
+            redCount,
+            branchOrangeCount,
+            branchRedCount,
+            agentOrangeCount,
+            agentRedCount,
             agentUncollectedList,
             branchProgress,
         };
@@ -284,23 +358,59 @@ function CashflowDailyContent() {
                         <p className={`text-sm ${mutedCls}`}>{session.userName}</p>
                     </div>
 
-                    {/* 2 Simple Numbers */}
-                    <div className="grid grid-cols-2 gap-3">
+                    {/* Collected vs To Be Collected + Color-Coded Reminder Counts */}
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.todayCollected}</span>
+                                <span className={`text-xs ${mutedCls}`}>Collected</span>
                                 <Wallet className={`h-4 w-4 ${isDark ? "text-[#81c995]" : "text-[#1e8e3e]"}`} />
                             </div>
-                            <p className="mt-2 text-2xl font-semibold">
-                                {formatInrFromPaise(metrics.agentCollectedToday)}
+                            <p className="mt-1.5 text-lg font-semibold">
+                                {formatInrFromPaise(metrics.agentCollectedTotal)}
+                            </p>
+                            <p className={`text-[11px] ${mutedCls}`}>
+                                Today: {formatInrFromPaise(metrics.agentCollectedToday)}
                             </p>
                         </div>
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.myClients}</span>
-                                <Users className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
+                                <span className={`text-xs ${mutedCls}`}>To Be Collected</span>
+                                <TrendingUp className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
                             </div>
-                            <p className="mt-2 text-2xl font-semibold">{activeLoans.length}</p>
+                            <p className="mt-1.5 text-lg font-semibold">
+                                {formatInrFromPaise(metrics.agentToBeCollected)}
+                            </p>
+                            <p className={`text-[11px] ${mutedCls}`}>
+                                {activeLoans.length} active loans
+                            </p>
+                        </div>
+                        <div
+                            className={`rounded-2xl border p-4 ${
+                                isDark
+                                    ? "border-orange-500/30 bg-orange-500/10"
+                                    : "border-orange-300 bg-orange-50"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-orange-700 dark:text-orange-300">
+                                Due Today / 1 Missed
+                            </span>
+                            <p className="mt-1.5 text-xl font-bold text-orange-700 dark:text-orange-300">
+                                {metrics.agentOrangeCount}
+                            </p>
+                        </div>
+                        <div
+                            className={`rounded-2xl border p-4 ${
+                                isDark
+                                    ? "border-red-500/30 bg-red-500/10"
+                                    : "border-red-300 bg-red-50"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-red-700 dark:text-red-300">
+                                Home Visit (2+ Missed)
+                            </span>
+                            <p className="mt-1.5 text-xl font-bold text-red-700 dark:text-red-300">
+                                {metrics.agentRedCount}
+                            </p>
                         </div>
                     </div>
 
@@ -410,69 +520,96 @@ function CashflowDailyContent() {
                     </form>
                     )}
 
-                    {/* Tap-to-Fill Client Checklist */}
+                    {/* Tap-to-Fill Client Checklist — Color-Coded Collection Queue */}
                     <div className={`overflow-hidden rounded-2xl border ${cardCls}`}>
                         <div
-                            className={`border-b px-5 py-3.5 ${
+                            className={`flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5 ${
                                 isDark ? "border-[#2d2e30]" : "border-[#e8eaed]"
                             }`}
                         >
-                            <h2 className="text-sm font-semibold">{t.tapToFill}</h2>
+                            <h2 className="text-sm font-semibold">
+                                Collect From ({activeLoans.length})
+                            </h2>
+                            <span className={`text-[11px] ${mutedCls}`}>
+                                Orange: Due / 1 Missed • Red: Home Visit
+                            </span>
                         </div>
                         <div className="divide-y divide-inherit">
-                            {activeLoans.map((l) => {
-                                const cust = state.customers.find((c) => c.customerId === l.customerId);
-                                const bal = computeLoanBalanceStatus(l, state.transactions);
-                                const dueNow =
-                                    bal.nextInstallmentDuePaise > 0
-                                        ? bal.nextInstallmentDuePaise
-                                        : l.installmentPaise;
-                                const selected = loanId === l.id;
-                                return (
-                                    <div
-                                        key={l.id}
-                                        className={`flex items-center justify-between gap-2 px-5 py-3.5 transition ${
-                                            selected
-                                                ? isDark
-                                                    ? "bg-[#81c995]/10"
-                                                    : "bg-[#e6f4ea]/60"
-                                                : isDark
-                                                  ? "hover:bg-[#292a2d]"
-                                                  : "hover:bg-[#f8f9fa]"
-                                        }`}
-                                    >
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setLoanId(l.id);
-                                                setAmountInr((dueNow / 100).toFixed(2));
-                                            }}
-                                            className="flex-1 text-left"
-                                        >
-                                            <p className="text-sm font-medium">
-                                                {cust?.fullName || l.customerId}
-                                            </p>
-                                            <p className={`text-xs ${mutedCls}`}>
-                                                {t.nextDueAmount}: {formatInrFromPaise(dueNow)}
-                                                {bal.advancePaise > 0 &&
-                                                    ` • ${t.advanceCredit}: ${formatInrFromPaise(bal.advancePaise)}`}
-                                                {bal.carryForwardDuePaise > 0 &&
-                                                    ` • ${t.carryForwardDue}: ${formatInrFromPaise(bal.carryForwardDuePaise)}`}
-                                            </p>
-                                        </button>
-                                        <Link
-                                            href={`/automation/cashflow/profile?id=${encodeURIComponent(l.customerId)}`}
-                                            className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-                                                isDark
-                                                    ? "border-[#3c4043] text-[#8ab4f8]"
-                                                    : "border-[#dadce0] text-[#1a73e8]"
+                            {[...activeLoans]
+                                .sort((a, b) => {
+                                    const rank = (c: "red" | "orange" | "green") =>
+                                        c === "red" ? 0 : c === "orange" ? 1 : 2;
+                                    const ra = computeLoanReminderStatus(a, state.transactions).color;
+                                    const rb = computeLoanReminderStatus(b, state.transactions).color;
+                                    return rank(ra) - rank(rb);
+                                })
+                                .map((l) => {
+                                    const cust = state.customers.find(
+                                        (c) => c.customerId === l.customerId
+                                    );
+                                    const bal = computeLoanBalanceStatus(l, state.transactions);
+                                    const reminder = computeLoanReminderStatus(l, state.transactions);
+                                    const dueNow =
+                                        bal.nextInstallmentDuePaise > 0
+                                            ? bal.nextInstallmentDuePaise
+                                            : l.installmentPaise;
+                                    const selected = loanId === l.id;
+                                    return (
+                                        <div
+                                            key={l.id}
+                                            className={`flex items-center justify-between gap-2 px-5 py-3.5 transition ${
+                                                selected
+                                                    ? isDark
+                                                        ? "bg-[#81c995]/10"
+                                                        : "bg-[#e6f4ea]/60"
+                                                    : reminderRowClasses(reminder.color, isDark)
                                             }`}
                                         >
-                                            {t.viewProfile}
-                                        </Link>
-                                    </div>
-                                );
-                            })}
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setLoanId(l.id);
+                                                    setAmountInr((dueNow / 100).toFixed(2));
+                                                }}
+                                                className="flex-1 text-left"
+                                            >
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <p
+                                                        className={`text-sm font-semibold ${reminderNameClasses(
+                                                            reminder.color,
+                                                            isDark
+                                                        )}`}
+                                                    >
+                                                        {cust?.fullName || l.customerId}
+                                                    </p>
+                                                    <ReminderBadge
+                                                        reminder={reminder}
+                                                        isDark={isDark}
+                                                    />
+                                                </div>
+                                                <p className={`mt-0.5 text-xs ${mutedCls}`}>
+                                                    {t.nextDueAmount}: {formatInrFromPaise(dueNow)} •
+                                                    To Collect:{" "}
+                                                    {formatInrFromPaise(bal.remainingDebtPaise)}
+                                                    {bal.advancePaise > 0 &&
+                                                        ` • ${t.advanceCredit}: ${formatInrFromPaise(bal.advancePaise)}`}
+                                                    {bal.carryForwardDuePaise > 0 &&
+                                                        ` • ${t.carryForwardDue}: ${formatInrFromPaise(bal.carryForwardDuePaise)}`}
+                                                </p>
+                                            </button>
+                                            <Link
+                                                href={`/automation/cashflow/profile?id=${encodeURIComponent(l.customerId)}`}
+                                                className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                                                    isDark
+                                                        ? "border-[#3c4043] text-[#8ab4f8]"
+                                                        : "border-[#dadce0] text-[#1a73e8]"
+                                                }`}
+                                            >
+                                                {t.viewProfile}
+                                            </Link>
+                                        </div>
+                                    );
+                                })}
                         </div>
                     </div>
 
@@ -512,32 +649,56 @@ function CashflowDailyContent() {
                         </Link>
                     </div>
 
-                    {/* 3 Simple Branch Cards */}
-                    <div className="grid gap-3 sm:grid-cols-3">
+                    {/* Branch Collected vs To Be Collected + Color Reminders */}
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.todayCollected}</span>
+                                <span className={`text-xs ${mutedCls}`}>Total Collected</span>
                                 <Wallet className={`h-4 w-4 ${isDark ? "text-[#81c995]" : "text-[#1e8e3e]"}`} />
                             </div>
                             <p className="mt-2 text-2xl font-semibold">
-                                {formatInrFromPaise(metrics.branchCollectedToday)}
+                                {formatInrFromPaise(metrics.branchTotalCollected)}
+                            </p>
+                            <p className={`text-[11px] ${mutedCls}`}>
+                                Today: {formatInrFromPaise(metrics.branchCollectedToday)}
                             </p>
                         </div>
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.branchAgents}</span>
-                                <Users className={`h-4 w-4 ${isDark ? "text-[#fdd663]" : "text-[#e37400]"}`} />
+                                <span className={`text-xs ${mutedCls}`}>To Be Collected</span>
+                                <TrendingUp className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
                             </div>
                             <p className="mt-2 text-2xl font-semibold">
-                                {state.agents.filter((a) => a.cellCode === session.cellCode).length}
+                                {formatInrFromPaise(metrics.branchToBeCollected)}
                             </p>
                         </div>
-                        <div className={`rounded-2xl border p-4 ${cardCls}`}>
-                            <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.overdueClients}</span>
-                                <AlertCircle className={`h-4 w-4 ${isDark ? "text-[#f28b82]" : "text-[#d93025]"}`} />
-                            </div>
-                            <p className="mt-2 text-2xl font-semibold">{metrics.branchOverdue}</p>
+                        <div
+                            className={`rounded-2xl border p-4 ${
+                                isDark
+                                    ? "border-orange-500/30 bg-orange-500/10"
+                                    : "border-orange-300 bg-orange-50"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-orange-700 dark:text-orange-300">
+                                Due Today / 1 Missed
+                            </span>
+                            <p className="mt-2 text-2xl font-bold text-orange-700 dark:text-orange-300">
+                                {metrics.branchOrangeCount}
+                            </p>
+                        </div>
+                        <div
+                            className={`rounded-2xl border p-4 ${
+                                isDark
+                                    ? "border-red-500/30 bg-red-500/10"
+                                    : "border-red-300 bg-red-50"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-red-700 dark:text-red-300">
+                                Home Visit Required
+                            </span>
+                            <p className="mt-2 text-2xl font-bold text-red-700 dark:text-red-300">
+                                {metrics.branchRedCount}
+                            </p>
                         </div>
                     </div>
 
@@ -718,30 +879,24 @@ function CashflowDailyContent() {
                         </button>
                     </div>
 
-                    {/* 4 Simple Global KPIs */}
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    {/* Global Collected vs To Be Collected + Color Reminders */}
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.todayCollected}</span>
+                                <span className={`text-xs ${mutedCls}`}>Total Collected</span>
                                 <Wallet className={`h-4 w-4 ${isDark ? "text-[#81c995]" : "text-[#1e8e3e]"}`} />
                             </div>
                             <p className="mt-2 text-2xl font-semibold">
-                                {formatInrFromPaise(metrics.todayCollected)}
+                                {formatInrFromPaise(metrics.totalCollected)}
+                            </p>
+                            <p className={`text-[11px] ${mutedCls}`}>
+                                Today: {formatInrFromPaise(metrics.todayCollected)}
                             </p>
                         </div>
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.todayDisbursed}</span>
-                                <IndianRupee className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
-                            </div>
-                            <p className="mt-2 text-2xl font-semibold">
-                                {formatInrFromPaise(metrics.todayDisbursed)}
-                            </p>
-                        </div>
-                        <div className={`rounded-2xl border p-4 ${cardCls}`}>
-                            <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.totalOutstanding}</span>
-                                <TrendingUp className={`h-4 w-4 ${isDark ? "text-[#fdd663]" : "text-[#e37400]"}`} />
+                                <span className={`text-xs ${mutedCls}`}>To Be Collected</span>
+                                <TrendingUp className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
                             </div>
                             <p className="mt-2 text-2xl font-semibold">
                                 {formatInrFromPaise(metrics.outstanding)}
@@ -753,6 +908,34 @@ function CashflowDailyContent() {
                                 <BarChart3 className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
                             </div>
                             <p className="mt-2 text-2xl font-semibold">{metrics.recoveryPct}%</p>
+                        </div>
+                        <div
+                            className={`rounded-2xl border p-4 ${
+                                isDark
+                                    ? "border-orange-500/30 bg-orange-500/10"
+                                    : "border-orange-300 bg-orange-50"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-orange-700 dark:text-orange-300">
+                                Due Today / 1 Missed
+                            </span>
+                            <p className="mt-2 text-2xl font-bold text-orange-700 dark:text-orange-300">
+                                {metrics.orangeCount}
+                            </p>
+                        </div>
+                        <div
+                            className={`rounded-2xl border p-4 ${
+                                isDark
+                                    ? "border-red-500/30 bg-red-500/10"
+                                    : "border-red-300 bg-red-50"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-red-700 dark:text-red-300">
+                                Home Visit Required
+                            </span>
+                            <p className="mt-2 text-2xl font-bold text-red-700 dark:text-red-300">
+                                {metrics.redCount}
+                            </p>
                         </div>
                     </div>
 

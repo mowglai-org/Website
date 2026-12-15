@@ -12,6 +12,7 @@ import {
     InterestModel,
     RepaymentFrequency,
     calculateLoanSchedule,
+    computeInstallmentCountFromDays,
     formatInrFromPaise,
 } from "@/lib/cashflow/math";
 import { createImmutableCustomer } from "@/lib/cashflow/store";
@@ -37,11 +38,12 @@ function NewCustomerContent() {
     const [facePhoto, setFacePhoto] = useState<string | undefined>(undefined);
     const [idPhoto, setIdPhoto] = useState<string | undefined>(undefined);
 
-    const [principalInr, setPrincipalInr] = useState<number>(5000);
+    const [principalInr, setPrincipalInr] = useState<number>(10000);
+    const [durationDays, setDurationDays] = useState<number>(100);
+    const [fixedTotalReturnInr, setFixedTotalReturnInr] = useState<number>(12000);
     const [annualRatePct, setAnnualRatePct] = useState<number>(24);
     const [frequency, setFrequency] = useState<RepaymentFrequency>("DAILY");
-    const [tenureCount, setTenureCount] = useState<number>(365);
-    const [model, setModel] = useState<InterestModel>("FLAT");
+    const [model, setModel] = useState<InterestModel>("FIXED_RETURN");
 
     const [error, setError] = useState<string | null>(null);
 
@@ -82,14 +84,17 @@ function NewCustomerContent() {
 
     const schedulePreview = useMemo(() => {
         if (!Number.isFinite(principalInr) || principalInr <= 0) return null;
+        const safeDays = Number.isFinite(durationDays) && durationDays > 0 ? durationDays : 1;
         return calculateLoanSchedule({
             principalInr,
             annualRatePct: Number.isFinite(annualRatePct) ? annualRatePct : 0,
-            tenureCount: Number.isFinite(tenureCount) && tenureCount > 0 ? tenureCount : 1,
+            tenureCount: computeInstallmentCountFromDays(safeDays, frequency),
+            durationDays: safeDays,
+            fixedTotalReturnInr: Number.isFinite(fixedTotalReturnInr) ? fixedTotalReturnInr : principalInr,
             frequency,
             model,
         });
-    }, [principalInr, annualRatePct, tenureCount, frequency, model]);
+    }, [principalInr, annualRatePct, durationDays, fixedTotalReturnInr, frequency, model]);
 
     if (!ready || !state) {
         return (
@@ -139,8 +144,13 @@ function NewCustomerContent() {
                 principalInr > 0 && !voidTargetId
                     ? {
                           principalInr,
-                          annualRatePct,
-                          tenureCount,
+                          annualRatePct: schedulePreview?.impliedAnnualRatePct ?? annualRatePct,
+                          tenureCount:
+                              schedulePreview?.totalInstallments ??
+                              computeInstallmentCountFromDays(durationDays, frequency),
+                          durationDays,
+                          fixedTotalReturnInr:
+                              model === "FIXED_RETURN" ? fixedTotalReturnInr : undefined,
                           frequency,
                           model,
                       }
@@ -352,7 +362,7 @@ function NewCustomerContent() {
                                     : "border-black/10 bg-[#f8f9fa]"
                             }`}
                         >
-                            <div className="flex items-center justify-between">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
                                     <Calculator className="h-4 w-4 text-[#1a73e8]" />
                                     <h3 className="text-xs font-semibold uppercase tracking-wide">
@@ -362,16 +372,41 @@ function NewCustomerContent() {
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        setPrincipalInr(5000);
-                                        setAnnualRatePct(24);
+                                        setPrincipalInr(10000);
+                                        setDurationDays(100);
+                                        setFixedTotalReturnInr(12000);
                                         setFrequency("DAILY");
-                                        setTenureCount(365);
-                                        setModel("FLAT");
+                                        setModel("FIXED_RETURN");
                                     }}
                                     className="text-[11px] font-medium text-[#1a73e8]"
                                 >
-                                    ₹5,000 / 365 Daily
+                                    ₹10,000 → ₹12,000 / 100 Days
                                 </button>
+                            </div>
+
+                            <div className="flex flex-wrap gap-1.5">
+                                {(
+                                    [
+                                        { id: "FIXED_RETURN", label: "Fixed Return (₹)" },
+                                        { id: "FLAT", label: "Flat Rate (%)" },
+                                        { id: "REDUCING", label: "Reducing EMI" },
+                                    ] as Array<{ id: InterestModel; label: string }>
+                                ).map((m) => (
+                                    <button
+                                        key={m.id}
+                                        type="button"
+                                        onClick={() => setModel(m.id)}
+                                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                                            model === m.id
+                                                ? "border-[#1a73e8] bg-[#1a73e8]/10 text-[#1a73e8]"
+                                                : isDark
+                                                  ? "border-white/10 text-[#9aa0a6]"
+                                                  : "border-black/10 text-[#5f6368]"
+                                        }`}
+                                    >
+                                        {m.label}
+                                    </button>
+                                ))}
                             </div>
 
                             <div className="grid gap-2.5 sm:grid-cols-4">
@@ -382,6 +417,7 @@ function NewCustomerContent() {
                                     <input
                                         type="number"
                                         min="0"
+                                        step="any"
                                         value={principalInr}
                                         onChange={(e) => setPrincipalInr(Number(e.target.value))}
                                         className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
@@ -389,17 +425,48 @@ function NewCustomerContent() {
                                 </div>
                                 <div>
                                     <label className={`mb-1 block text-[11px] ${mutedCls}`}>
-                                        {t.interestRate}
+                                        Duration (Days)
                                     </label>
                                     <input
                                         type="number"
-                                        min="0"
-                                        step="0.5"
-                                        value={annualRatePct}
-                                        onChange={(e) => setAnnualRatePct(Number(e.target.value))}
+                                        min="1"
+                                        step="1"
+                                        value={durationDays}
+                                        onChange={(e) => setDurationDays(Number(e.target.value))}
                                         className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
                                     />
                                 </div>
+                                {model === "FIXED_RETURN" ? (
+                                    <div>
+                                        <label className={`mb-1 block text-[11px] ${mutedCls}`}>
+                                            Total Return (₹)
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={fixedTotalReturnInr}
+                                            onChange={(e) =>
+                                                setFixedTotalReturnInr(Number(e.target.value))
+                                            }
+                                            className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
+                                        />
+                                    </div>
+                                ) : (
+                                    <div>
+                                        <label className={`mb-1 block text-[11px] ${mutedCls}`}>
+                                            {t.interestRate}
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={annualRatePct}
+                                            onChange={(e) => setAnnualRatePct(Number(e.target.value))}
+                                            className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
+                                        />
+                                    </div>
+                                )}
                                 <div>
                                     <label className={`mb-1 block text-[11px] ${mutedCls}`}>
                                         {t.frequency}
@@ -407,30 +474,12 @@ function NewCustomerContent() {
                                     <CashflowSelect
                                         value={frequency}
                                         isDark={isDark}
-                                        onChange={(v) => {
-                                            const f = v as RepaymentFrequency;
-                                            setFrequency(f);
-                                            if (f === "DAILY") setTenureCount(365);
-                                            if (f === "WEEKLY") setTenureCount(52);
-                                            if (f === "MONTHLY") setTenureCount(12);
-                                        }}
+                                        onChange={(v) => setFrequency(v as RepaymentFrequency)}
                                         options={[
                                             { value: "DAILY", label: t.freqDaily },
                                             { value: "WEEKLY", label: t.freqWeekly },
                                             { value: "MONTHLY", label: t.freqMonthly },
                                         ]}
-                                    />
-                                </div>
-                                <div>
-                                    <label className={`mb-1 block text-[11px] ${mutedCls}`}>
-                                        {t.installmentsCount}
-                                    </label>
-                                    <input
-                                        type="number"
-                                        min="1"
-                                        value={tenureCount}
-                                        onChange={(e) => setTenureCount(Number(e.target.value))}
-                                        className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
                                     />
                                 </div>
                             </div>
