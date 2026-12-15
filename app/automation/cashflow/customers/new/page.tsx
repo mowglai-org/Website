@@ -40,6 +40,7 @@ function NewCustomerContent() {
 
     const [principalInr, setPrincipalInr] = useState<number>(10000);
     const [durationDays, setDurationDays] = useState<number>(100);
+    const [repaymentEveryDays, setRepaymentEveryDays] = useState<number>(1);
     const [fixedTotalReturnInr, setFixedTotalReturnInr] = useState<number>(12000);
     const [annualRatePct, setAnnualRatePct] = useState<number>(24);
     const [frequency, setFrequency] = useState<RepaymentFrequency>("DAILY");
@@ -85,16 +86,19 @@ function NewCustomerContent() {
     const schedulePreview = useMemo(() => {
         if (!Number.isFinite(principalInr) || principalInr <= 0) return null;
         const safeDays = Number.isFinite(durationDays) && durationDays > 0 ? durationDays : 1;
+        const safeInterval =
+            Number.isFinite(repaymentEveryDays) && repaymentEveryDays > 0 ? repaymentEveryDays : 1;
         return calculateLoanSchedule({
             principalInr,
             annualRatePct: Number.isFinite(annualRatePct) ? annualRatePct : 0,
-            tenureCount: computeInstallmentCountFromDays(safeDays, frequency),
+            tenureCount: computeInstallmentCountFromDays(safeDays, frequency, safeInterval),
             durationDays: safeDays,
+            repaymentEveryDays: safeInterval,
             fixedTotalReturnInr: Number.isFinite(fixedTotalReturnInr) ? fixedTotalReturnInr : principalInr,
             frequency,
             model,
         });
-    }, [principalInr, annualRatePct, durationDays, fixedTotalReturnInr, frequency, model]);
+    }, [principalInr, annualRatePct, durationDays, repaymentEveryDays, fixedTotalReturnInr, frequency, model]);
 
     if (!ready || !state) {
         return (
@@ -147,8 +151,13 @@ function NewCustomerContent() {
                           annualRatePct: schedulePreview?.impliedAnnualRatePct ?? annualRatePct,
                           tenureCount:
                               schedulePreview?.totalInstallments ??
-                              computeInstallmentCountFromDays(durationDays, frequency),
+                              computeInstallmentCountFromDays(
+                                  durationDays,
+                                  frequency,
+                                  repaymentEveryDays
+                              ),
                           durationDays,
+                          repaymentEveryDays,
                           fixedTotalReturnInr:
                               model === "FIXED_RETURN" ? fixedTotalReturnInr : undefined,
                           frequency,
@@ -469,17 +478,22 @@ function NewCustomerContent() {
                                 )}
                                 <div>
                                     <label className={`mb-1 block text-[11px] ${mutedCls}`}>
-                                        {t.frequency}
+                                        Repay Every (Days)
                                     </label>
-                                    <CashflowSelect
-                                        value={frequency}
-                                        isDark={isDark}
-                                        onChange={(v) => setFrequency(v as RepaymentFrequency)}
-                                        options={[
-                                            { value: "DAILY", label: t.freqDaily },
-                                            { value: "WEEKLY", label: t.freqWeekly },
-                                            { value: "MONTHLY", label: t.freqMonthly },
-                                        ]}
+                                    <input
+                                        type="number"
+                                        min="1"
+                                        step="1"
+                                        value={repaymentEveryDays}
+                                        onChange={(e) => {
+                                            const num = Math.max(1, Math.round(Number(e.target.value) || 1));
+                                            setRepaymentEveryDays(num);
+                                            setFrequency(
+                                                num >= 28 ? "MONTHLY" : num === 7 ? "WEEKLY" : "DAILY"
+                                            );
+                                        }}
+                                        placeholder="e.g. 5, 30"
+                                        className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
                                     />
                                 </div>
                             </div>

@@ -6,6 +6,7 @@ export interface LoanCalculationInput {
     annualRatePct: number;
     tenureCount: number;
     durationDays?: number;
+    repaymentEveryDays?: number;
     fixedTotalReturnInr?: number;
     frequency: RepaymentFrequency;
     model: InterestModel;
@@ -35,27 +36,38 @@ const DAYS_PER_PERIOD: Record<RepaymentFrequency, number> = {
     MONTHLY: 30,
 };
 
+export function getRepaymentPeriodDays(
+    frequency: RepaymentFrequency,
+    repaymentEveryDays?: number
+): number {
+    if (typeof repaymentEveryDays === "number" && repaymentEveryDays >= 1) {
+        return Math.round(repaymentEveryDays);
+    }
+    return DAYS_PER_PERIOD[frequency];
+}
+
 export function computeInstallmentCountFromDays(
     durationDays: number,
-    frequency: RepaymentFrequency
+    frequency: RepaymentFrequency,
+    repaymentEveryDays?: number
 ): number {
     const days = Math.max(1, Math.round(durationDays));
-    if (frequency === "DAILY") return days;
-    if (frequency === "WEEKLY") return Math.max(1, Math.ceil(days / 7));
-    return Math.max(1, Math.ceil(days / 30));
+    const interval = getRepaymentPeriodDays(frequency, repaymentEveryDays);
+    return Math.max(1, Math.ceil(days / interval));
 }
 
 export function calculateLoanSchedule(input: LoanCalculationInput): LoanCalculationResult {
     const principalPaise = Math.max(0, Math.round(input.principalInr * 100));
     const hasDays = typeof input.durationDays === "number" && input.durationDays > 0;
+    const periodDays = getRepaymentPeriodDays(input.frequency, input.repaymentEveryDays);
     const effectiveDays = hasDays
         ? Math.max(1, Math.round(input.durationDays!))
-        : Math.max(1, Math.floor(input.tenureCount)) * DAYS_PER_PERIOD[input.frequency];
+        : Math.max(1, Math.floor(input.tenureCount)) * periodDays;
     const n = hasDays
-        ? computeInstallmentCountFromDays(effectiveDays, input.frequency)
+        ? computeInstallmentCountFromDays(effectiveDays, input.frequency, input.repaymentEveryDays)
         : Math.max(1, Math.floor(input.tenureCount));
     const rate = Math.max(0, input.annualRatePct);
-    const periodsPerYear = PERIODS_PER_YEAR[input.frequency];
+    const periodsPerYear = 365 / periodDays;
 
     if (principalPaise === 0) {
         return {
@@ -136,6 +148,7 @@ export interface LoanBalanceInput {
     totalInstallments: number;
     collectedPaise: number;
     frequency: RepaymentFrequency;
+    repaymentEveryDays?: number;
     createdAt: string;
 }
 
@@ -188,12 +201,8 @@ export function computeLoanBalanceStatus(
     const createdMs = new Date(loan.createdAt).getTime();
     const nowMs = Date.now();
     const daysElapsed = Math.max(0, (nowMs - createdMs) / (1000 * 60 * 60 * 24));
-    const timeBasedPeriods =
-        loan.frequency === "DAILY"
-            ? Math.floor(daysElapsed) + 1
-            : loan.frequency === "WEEKLY"
-              ? Math.floor(daysElapsed / 7) + 1
-              : Math.floor(daysElapsed / 30) + 1;
+    const periodDays = getRepaymentPeriodDays(loan.frequency, loan.repaymentEveryDays);
+    const timeBasedPeriods = Math.floor(daysElapsed / periodDays) + 1;
 
     const elapsedPeriods = Math.min(
         loan.totalInstallments,
@@ -357,6 +366,13 @@ export interface LoanReminderStatus {
     nextDueDateIso: string;
 }
 
+export function toLocalDateIso(d: Date): string {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+}
+
 function startOfDayMs(dateInput: Date | string): number {
     const d = typeof dateInput === "string" ? new Date(dateInput) : new Date(dateInput.getTime());
     return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -372,7 +388,7 @@ export function computeLoanReminderStatus(
     now: Date = new Date()
 ): LoanReminderStatus {
     const remainingDebtPaise = Math.max(0, loan.totalPayablePaise - loan.collectedPaise);
-    const todayIso = now.toISOString().slice(0, 10);
+    const todayIso = toLocalDateIso(now);
 
     if (remainingDebtPaise <= 0 || loan.status === "CLOSED") {
         return {
@@ -387,7 +403,7 @@ export function computeLoanReminderStatus(
         };
     }
 
-    const periodDays = loan.frequency === "DAILY" ? 1 : loan.frequency === "WEEKLY" ? 7 : 30;
+    const periodDays = getRepaymentPeriodDays(loan.frequency, loan.repaymentEveryDays);
     const createdDayMs = startOfDayMs(loan.createdAt);
     const todayDayMs = startOfDayMs(now);
     const daysSinceStart = Math.max(0, Math.floor((todayDayMs - createdDayMs) / 86400000));
@@ -395,7 +411,9 @@ export function computeLoanReminderStatus(
     const collectionTxs = transactions.filter(
         (tx) => tx.loanId === loan.id && tx.txType === "COLLECTION"
     );
-    const paidToday = collectionTxs.some((tx) => tx.recordedAt.slice(0, 10) === todayIso);
+    const paidToday = collectionTxs.some(
+        (tx) => toLocalDateIso(new Date(tx.recordedAt)) === todayIso
+    );
 
     // Scheduled installments whose due date was strictly before today
     const periodsBeforeToday = Math.min(
@@ -410,7 +428,7 @@ export function computeLoanReminderStatus(
     // Calculate next due date ISO
     const nextPeriodIdx = Math.min(loan.totalInstallments - 1, installmentsCovered);
     const nextDueMs = createdDayMs + nextPeriodIdx * periodDays * 86400000;
-    const nextDueDateIso = new Date(nextDueMs).toISOString().slice(0, 10);
+    const nextDueDateIso = toLocalDateIso(new Date(nextDueMs));
 
     // 2+ missed dates -> RED (Home Visit Required)
     if (missedBeforeToday >= 2) {

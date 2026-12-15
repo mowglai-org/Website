@@ -23,6 +23,7 @@ export default function CashflowLoansPage() {
     const { state, setState, session, updateSession, ready } = useCashflowApp();
     const [principalStr, setPrincipalStr] = useState("10000");
     const [durationDaysStr, setDurationDaysStr] = useState("100");
+    const [repaymentEveryDaysStr, setRepaymentEveryDaysStr] = useState("1");
     const [fixedReturnStr, setFixedReturnStr] = useState("12000");
     const [rateStr, setRateStr] = useState("24");
     const [freq, setFreq] = useState<RepaymentFrequency>("DAILY");
@@ -35,6 +36,7 @@ export default function CashflowLoansPage() {
 
     const principal = Math.max(0, Number(principalStr) || 0);
     const durationDays = Math.max(1, Math.round(Number(durationDaysStr) || 1));
+    const repaymentEveryDays = Math.max(1, Math.round(Number(repaymentEveryDaysStr) || 1));
     const fixedReturn = Math.max(0, Number(fixedReturnStr) || 0);
     const rate = Math.max(0, Number(rateStr) || 0);
 
@@ -61,8 +63,8 @@ export default function CashflowLoansPage() {
     }, [activeCustomers, customerId]);
 
     const installmentCount = useMemo(
-        () => computeInstallmentCountFromDays(durationDays, freq),
-        [durationDays, freq]
+        () => computeInstallmentCountFromDays(durationDays, freq, repaymentEveryDays),
+        [durationDays, freq, repaymentEveryDays]
     );
 
     const schedule = useMemo(() => {
@@ -71,11 +73,12 @@ export default function CashflowLoansPage() {
             annualRatePct: rate,
             tenureCount: installmentCount,
             durationDays,
+            repaymentEveryDays,
             fixedTotalReturnInr: fixedReturn,
             frequency: freq,
             model,
         });
-    }, [principal, rate, installmentCount, durationDays, fixedReturn, freq, model]);
+    }, [principal, rate, installmentCount, durationDays, repaymentEveryDays, fixedReturn, freq, model]);
 
     if (!ready || !state) {
         return (
@@ -94,6 +97,7 @@ export default function CashflowLoansPage() {
             annualRatePct: schedule.impliedAnnualRatePct,
             tenureCount: schedule.totalInstallments,
             durationDays,
+            repaymentEveryDays,
             fixedTotalReturnInr: model === "FIXED_RETURN" ? fixedReturn : undefined,
             frequency: freq,
             model,
@@ -103,7 +107,7 @@ export default function CashflowLoansPage() {
         setSavedMsg(
             `${customerId} • ${formatInrFromPaise(schedule.principalPaise)} → ${formatInrFromPaise(
                 schedule.totalPayablePaise
-            )} (${formatInrFromPaise(schedule.installmentPaise)}/${freq.toLowerCase()})`
+            )} (${formatInrFromPaise(schedule.installmentPaise)} every ${repaymentEveryDays}d)`
         );
         setTimeout(() => setSavedMsg(null), 4000);
     };
@@ -129,6 +133,7 @@ export default function CashflowLoansPage() {
                         onClick={() => {
                             setPrincipalStr("10000");
                             setDurationDaysStr("100");
+                            setRepaymentEveryDaysStr("1");
                             setFixedReturnStr("12000");
                             setFreq("DAILY");
                             setModel("FIXED_RETURN");
@@ -280,17 +285,61 @@ export default function CashflowLoansPage() {
                         )}
 
                         <div>
-                            <label className={`mb-1 block text-xs ${mutedCls}`}>{t.frequency}</label>
-                            <CashflowSelect
-                                value={freq}
-                                isDark={isDark}
-                                onChange={(val) => setFreq(val as RepaymentFrequency)}
-                                options={[
-                                    { value: "DAILY", label: `${t.freqDaily} (${computeInstallmentCountFromDays(durationDays, "DAILY")}x)` },
-                                    { value: "WEEKLY", label: `${t.freqWeekly} (${computeInstallmentCountFromDays(durationDays, "WEEKLY")}x)` },
-                                    { value: "MONTHLY", label: `${t.freqMonthly} (${computeInstallmentCountFromDays(durationDays, "MONTHLY")}x)` },
-                                ]}
-                            />
+                            <label className={`mb-1 block text-xs ${mutedCls}`}>
+                                Repay Every (Days — e.g. 1, 4, 5, 30, 31)
+                            </label>
+                            <div className="flex items-center gap-2">
+                                <input
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    value={repaymentEveryDaysStr}
+                                    onChange={(e) => {
+                                        const v = e.target.value;
+                                        setRepaymentEveryDaysStr(v);
+                                        const num = Math.round(Number(v) || 1);
+                                        setFreq(num >= 28 ? "MONTHLY" : num === 7 ? "WEEKLY" : "DAILY");
+                                    }}
+                                    placeholder="e.g. 5"
+                                    className={`w-24 rounded-xl border px-3 py-2.5 text-sm ${inputCls}`}
+                                />
+                                <div className="flex flex-wrap gap-1">
+                                    {[
+                                        { d: "1", l: "1d" },
+                                        { d: "5", l: "5d" },
+                                        { d: "7", l: "7d" },
+                                        { d: "30", l: "30d" },
+                                        { d: "31", l: "31d" },
+                                    ].map((p) => (
+                                        <button
+                                            key={p.d}
+                                            type="button"
+                                            onClick={() => {
+                                                setRepaymentEveryDaysStr(p.d);
+                                                const num = Number(p.d);
+                                                setFreq(
+                                                    num >= 28
+                                                        ? "MONTHLY"
+                                                        : num === 7
+                                                          ? "WEEKLY"
+                                                          : "DAILY"
+                                                );
+                                            }}
+                                            className={`rounded-lg border px-2 py-1 text-[11px] font-medium ${
+                                                repaymentEveryDaysStr === p.d
+                                                    ? isDark
+                                                        ? "border-[#8ab4f8] bg-[#8ab4f8]/15 text-[#8ab4f8]"
+                                                        : "border-[#1a73e8] bg-[#e8f0fe] text-[#1a73e8]"
+                                                    : isDark
+                                                      ? "border-[#3c4043] text-[#9aa0a6]"
+                                                      : "border-[#dadce0] text-[#5f6368]"
+                                            }`}
+                                        >
+                                            {p.l}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
                         </div>
                     </div>
 
@@ -302,11 +351,7 @@ export default function CashflowLoansPage() {
                     >
                         <div>
                             <p className={`text-[11px] ${mutedCls}`}>
-                                {freq === "DAILY"
-                                    ? "Daily EMI"
-                                    : freq === "WEEKLY"
-                                      ? "Weekly EMI"
-                                      : "Monthly EMI"}
+                                EMI (Every {repaymentEveryDays}d)
                             </p>
                             <p className="mt-0.5 text-base font-semibold text-[#1a73e8] dark:text-[#8ab4f8]">
                                 {formatInrFromPaise(schedule.installmentPaise)}

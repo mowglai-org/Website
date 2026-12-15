@@ -73,6 +73,7 @@ export interface CashflowLoan {
     annualRatePct: number;
     interestModel: InterestModel;
     frequency: RepaymentFrequency;
+    repaymentEveryDays?: number;
     durationDays?: number;
     totalInstallments: number;
     totalInterestPaise: number;
@@ -474,6 +475,7 @@ export function createImmutableCustomer(
             annualRatePct: number;
             tenureCount: number;
             durationDays?: number;
+            repaymentEveryDays?: number;
             fixedTotalReturnInr?: number;
             frequency: RepaymentFrequency;
             model: InterestModel;
@@ -582,6 +584,7 @@ export function createImmutableCustomer(
             annualRatePct: calc.impliedAnnualRatePct,
             interestModel: input.initialLoan.model,
             frequency: input.initialLoan.frequency,
+            repaymentEveryDays: input.initialLoan.repaymentEveryDays,
             durationDays: calc.effectiveDays,
             totalInstallments: calc.totalInstallments,
             totalInterestPaise: calc.totalInterestPaise,
@@ -643,6 +646,7 @@ export function createLoanAndDisburse(
         annualRatePct: number;
         tenureCount: number;
         durationDays?: number;
+        repaymentEveryDays?: number;
         fixedTotalReturnInr?: number;
         frequency: RepaymentFrequency;
         model: InterestModel;
@@ -662,6 +666,7 @@ export function createLoanAndDisburse(
         annualRatePct: calc.impliedAnnualRatePct,
         interestModel: input.model,
         frequency: input.frequency,
+        repaymentEveryDays: input.repaymentEveryDays,
         durationDays: calc.effectiveDays,
         totalInstallments: calc.totalInstallments,
         totalInterestPaise: calc.totalInterestPaise,
