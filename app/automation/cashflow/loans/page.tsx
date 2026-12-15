@@ -21,24 +21,36 @@ import { useCashflowApp } from "@/lib/cashflow/useCashflowApp";
 
 export default function CashflowLoansPage() {
     const { state, setState, session, updateSession, ready } = useCashflowApp();
-    const [principalStr, setPrincipalStr] = useState("10000");
-    const [durationDaysStr, setDurationDaysStr] = useState("100");
-    const [repaymentEveryDaysStr, setRepaymentEveryDaysStr] = useState("1");
-    const [fixedReturnStr, setFixedReturnStr] = useState("12000");
-    const [rateStr, setRateStr] = useState("24");
+    const [principalStr, setPrincipalStr] = useState("");
+    const [durationDaysStr, setDurationDaysStr] = useState("");
+    const [repaymentEveryDaysStr, setRepaymentEveryDaysStr] = useState("");
+    const [fixedReturnStr, setFixedReturnStr] = useState("");
+    const [rateStr, setRateStr] = useState("");
     const [freq, setFreq] = useState<RepaymentFrequency>("DAILY");
     const [model, setModel] = useState<InterestModel>("FIXED_RETURN");
     const [customerId, setCustomerId] = useState("");
     const [savedMsg, setSavedMsg] = useState<string | null>(null);
+    const [formError, setFormError] = useState<string | null>(null);
 
     const t = COPY[session.lang];
     const isDark = session.theme === "dark";
 
-    const principal = Math.max(0, Number(principalStr) || 0);
-    const durationDays = Math.max(1, Math.round(Number(durationDaysStr) || 1));
-    const repaymentEveryDays = Math.max(1, Math.round(Number(repaymentEveryDaysStr) || 1));
-    const fixedReturn = Math.max(0, Number(fixedReturnStr) || 0);
-    const rate = Math.max(0, Number(rateStr) || 0);
+    const principal = Number(principalStr);
+    const durationDays = Math.round(Number(durationDaysStr));
+    const repaymentEveryDays = Math.round(Number(repaymentEveryDaysStr));
+    const fixedReturn = Number(fixedReturnStr);
+    const rate = Number(rateStr);
+
+    const hasValidInputs =
+        Number.isFinite(principal) &&
+        principal > 0 &&
+        Number.isFinite(durationDays) &&
+        durationDays >= 1 &&
+        Number.isFinite(repaymentEveryDays) &&
+        repaymentEveryDays >= 1 &&
+        (model === "FIXED_RETURN"
+            ? Number.isFinite(fixedReturn) && fixedReturn > 0
+            : Number.isFinite(rate) && rate >= 0);
 
     const activeCustomers = useMemo(() => {
         if (!state) return [];
@@ -63,11 +75,27 @@ export default function CashflowLoansPage() {
     }, [activeCustomers, customerId]);
 
     const installmentCount = useMemo(
-        () => computeInstallmentCountFromDays(durationDays, freq, repaymentEveryDays),
-        [durationDays, freq, repaymentEveryDays]
+        () =>
+            hasValidInputs
+                ? computeInstallmentCountFromDays(durationDays, freq, repaymentEveryDays)
+                : 0,
+        [hasValidInputs, durationDays, freq, repaymentEveryDays]
     );
 
     const schedule = useMemo(() => {
+        if (!hasValidInputs) {
+            return {
+                principalPaise: 0,
+                totalInterestPaise: 0,
+                totalPayablePaise: 0,
+                installmentPaise: 0,
+                finalInstallmentPaise: 0,
+                totalInstallments: 0,
+                effectiveDays: 0,
+                impliedAnnualRatePct: 0,
+                flatReturnPct: 0,
+            };
+        }
         return calculateLoanSchedule({
             principalInr: principal,
             annualRatePct: rate,
@@ -78,7 +106,7 @@ export default function CashflowLoansPage() {
             frequency: freq,
             model,
         });
-    }, [principal, rate, installmentCount, durationDays, repaymentEveryDays, fixedReturn, freq, model]);
+    }, [hasValidInputs, principal, rate, installmentCount, durationDays, repaymentEveryDays, fixedReturn, freq, model]);
 
     if (!ready || !state) {
         return (
@@ -90,7 +118,27 @@ export default function CashflowLoansPage() {
 
     const handleDisburse = (e: React.FormEvent) => {
         e.preventDefault();
-        if (!customerId || principal <= 0 || durationDays <= 0) return;
+        setFormError(null);
+        if (!customerId) {
+            setFormError("Please select a customer.");
+            return;
+        }
+        if (!Number.isFinite(principal) || principal <= 0) {
+            setFormError("Principal amount must be greater than 0.");
+            return;
+        }
+        if (!Number.isFinite(durationDays) || durationDays < 1) {
+            setFormError("Total Duration (Days) must be at least 1 (0 is not allowed).");
+            return;
+        }
+        if (!Number.isFinite(repaymentEveryDays) || repaymentEveryDays < 1) {
+            setFormError("Repay Every (Days) must be at least 1 (0 is not allowed).");
+            return;
+        }
+        if (model === "FIXED_RETURN" && (!Number.isFinite(fixedReturn) || fixedReturn <= 0)) {
+            setFormError("Total Return Amount must be greater than 0.");
+            return;
+        }
         const next = createLoanAndDisburse(state, {
             customerId,
             principalInr: principal,
@@ -224,15 +272,17 @@ export default function CashflowLoansPage() {
                     <div className="grid gap-3 sm:grid-cols-2">
                         <div>
                             <label className={`mb-1 block text-xs ${mutedCls}`}>
-                                {t.principal} (Open Numerical)
+                                {t.principal}
                             </label>
                             <input
                                 type="number"
                                 min="1"
                                 step="any"
                                 value={principalStr}
-                                onChange={(e) => setPrincipalStr(e.target.value)}
-                                placeholder="e.g. 10000"
+                                onChange={(e) => {
+                                    setFormError(null);
+                                    setPrincipalStr(e.target.value);
+                                }}
                                 className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls}`}
                             />
                         </div>
@@ -246,8 +296,10 @@ export default function CashflowLoansPage() {
                                 min="1"
                                 step="1"
                                 value={durationDaysStr}
-                                onChange={(e) => setDurationDaysStr(e.target.value)}
-                                placeholder="e.g. 100"
+                                onChange={(e) => {
+                                    setFormError(null);
+                                    setDurationDaysStr(e.target.value);
+                                }}
                                 className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls}`}
                             />
                         </div>
@@ -259,11 +311,13 @@ export default function CashflowLoansPage() {
                                 </label>
                                 <input
                                     type="number"
-                                    min="0"
+                                    min="1"
                                     step="any"
                                     value={fixedReturnStr}
-                                    onChange={(e) => setFixedReturnStr(e.target.value)}
-                                    placeholder="e.g. 12000"
+                                    onChange={(e) => {
+                                        setFormError(null);
+                                        setFixedReturnStr(e.target.value);
+                                    }}
                                     className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls}`}
                                 />
                             </div>
@@ -277,8 +331,10 @@ export default function CashflowLoansPage() {
                                     min="0"
                                     step="any"
                                     value={rateStr}
-                                    onChange={(e) => setRateStr(e.target.value)}
-                                    placeholder="e.g. 24"
+                                    onChange={(e) => {
+                                        setFormError(null);
+                                        setRateStr(e.target.value);
+                                    }}
                                     className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls}`}
                                 />
                             </div>
@@ -286,7 +342,7 @@ export default function CashflowLoansPage() {
 
                         <div>
                             <label className={`mb-1 block text-xs ${mutedCls}`}>
-                                Repay Every (Days — e.g. 1, 4, 5, 30, 31)
+                                Repay Every (Days)
                             </label>
                             <div className="flex items-center gap-2">
                                 <input
@@ -295,12 +351,12 @@ export default function CashflowLoansPage() {
                                     step="1"
                                     value={repaymentEveryDaysStr}
                                     onChange={(e) => {
+                                        setFormError(null);
                                         const v = e.target.value;
                                         setRepaymentEveryDaysStr(v);
                                         const num = Math.round(Number(v) || 1);
                                         setFreq(num >= 28 ? "MONTHLY" : num === 7 ? "WEEKLY" : "DAILY");
                                     }}
-                                    placeholder="e.g. 5"
                                     className={`w-24 rounded-xl border px-3 py-2.5 text-sm ${inputCls}`}
                                 />
                                 <div className="flex flex-wrap gap-1">
@@ -351,7 +407,7 @@ export default function CashflowLoansPage() {
                     >
                         <div>
                             <p className={`text-[11px] ${mutedCls}`}>
-                                EMI (Every {repaymentEveryDays}d)
+                                EMI {hasValidInputs ? `(Every ${repaymentEveryDays}d)` : ""}
                             </p>
                             <p className="mt-0.5 text-base font-semibold text-[#1a73e8] dark:text-[#8ab4f8]">
                                 {formatInrFromPaise(schedule.installmentPaise)}
@@ -378,6 +434,12 @@ export default function CashflowLoansPage() {
                             </p>
                         </div>
                     </div>
+
+                    {formError && (
+                        <p className="rounded-xl bg-red-500/10 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400">
+                            {formError}
+                        </p>
+                    )}
 
                     <div className="flex flex-wrap gap-3">
                         <CashflowSelect

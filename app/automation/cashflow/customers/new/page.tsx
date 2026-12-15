@@ -38,13 +38,19 @@ function NewCustomerContent() {
     const [facePhoto, setFacePhoto] = useState<string | undefined>(undefined);
     const [idPhoto, setIdPhoto] = useState<string | undefined>(undefined);
 
-    const [principalInr, setPrincipalInr] = useState<number>(10000);
-    const [durationDays, setDurationDays] = useState<number>(100);
-    const [repaymentEveryDays, setRepaymentEveryDays] = useState<number>(1);
-    const [fixedTotalReturnInr, setFixedTotalReturnInr] = useState<number>(12000);
-    const [annualRatePct, setAnnualRatePct] = useState<number>(24);
+    const [principalStr, setPrincipalStr] = useState<string>("");
+    const [durationDaysStr, setDurationDaysStr] = useState<string>("");
+    const [repaymentEveryDaysStr, setRepaymentEveryDaysStr] = useState<string>("");
+    const [fixedTotalReturnStr, setFixedTotalReturnStr] = useState<string>("");
+    const [annualRateStr, setAnnualRateStr] = useState<string>("");
     const [frequency, setFrequency] = useState<RepaymentFrequency>("DAILY");
     const [model, setModel] = useState<InterestModel>("FIXED_RETURN");
+
+    const principalInr = Number(principalStr);
+    const durationDays = Math.round(Number(durationDaysStr));
+    const repaymentEveryDays = Math.round(Number(repaymentEveryDaysStr));
+    const fixedTotalReturnInr = Number(fixedTotalReturnStr);
+    const annualRatePct = Number(annualRateStr);
 
     const [error, setError] = useState<string | null>(null);
 
@@ -84,21 +90,45 @@ function NewCustomerContent() {
     }, [state, voidTargetId, session.role, session.agentId, session.cellCode, t.notAssignedError]);
 
     const schedulePreview = useMemo(() => {
-        if (!Number.isFinite(principalInr) || principalInr <= 0) return null;
-        const safeDays = Number.isFinite(durationDays) && durationDays > 0 ? durationDays : 1;
-        const safeInterval =
-            Number.isFinite(repaymentEveryDays) && repaymentEveryDays > 0 ? repaymentEveryDays : 1;
+        if (
+            !Number.isFinite(principalInr) ||
+            principalInr <= 0 ||
+            !Number.isFinite(durationDays) ||
+            durationDays < 1 ||
+            !Number.isFinite(repaymentEveryDays) ||
+            repaymentEveryDays < 1
+        ) {
+            return null;
+        }
+        if (
+            model === "FIXED_RETURN" &&
+            (!Number.isFinite(fixedTotalReturnInr) || fixedTotalReturnInr <= 0)
+        ) {
+            return null;
+        }
         return calculateLoanSchedule({
             principalInr,
             annualRatePct: Number.isFinite(annualRatePct) ? annualRatePct : 0,
-            tenureCount: computeInstallmentCountFromDays(safeDays, frequency, safeInterval),
-            durationDays: safeDays,
-            repaymentEveryDays: safeInterval,
-            fixedTotalReturnInr: Number.isFinite(fixedTotalReturnInr) ? fixedTotalReturnInr : principalInr,
+            tenureCount: computeInstallmentCountFromDays(
+                durationDays,
+                frequency,
+                repaymentEveryDays
+            ),
+            durationDays,
+            repaymentEveryDays,
+            fixedTotalReturnInr,
             frequency,
             model,
         });
-    }, [principalInr, annualRatePct, durationDays, repaymentEveryDays, fixedTotalReturnInr, frequency, model]);
+    }, [
+        principalInr,
+        annualRatePct,
+        durationDays,
+        repaymentEveryDays,
+        fixedTotalReturnInr,
+        frequency,
+        model,
+    ]);
 
     if (!ready || !state) {
         return (
@@ -124,6 +154,35 @@ function NewCustomerContent() {
         if (!streetAddress.trim() || !city.trim() || !stateName.trim() || !/^\d{6}$/.test(pincode.trim())) {
             setError("Please fill complete address including a valid 6-digit PIN code.");
             return;
+        }
+
+        if (!voidTargetId) {
+            const hasAnyLoanField =
+                principalStr.trim() !== "" ||
+                durationDaysStr.trim() !== "" ||
+                repaymentEveryDaysStr.trim() !== "" ||
+                fixedTotalReturnStr.trim() !== "";
+            if (hasAnyLoanField) {
+                if (!Number.isFinite(principalInr) || principalInr <= 0) {
+                    setError("Loan amount must be greater than 0.");
+                    return;
+                }
+                if (!Number.isFinite(durationDays) || durationDays < 1) {
+                    setError("Duration (Days) must be at least 1 (0 is not allowed).");
+                    return;
+                }
+                if (!Number.isFinite(repaymentEveryDays) || repaymentEveryDays < 1) {
+                    setError("Repay Every (Days) must be at least 1 (0 is not allowed).");
+                    return;
+                }
+                if (
+                    model === "FIXED_RETURN" &&
+                    (!Number.isFinite(fixedTotalReturnInr) || fixedTotalReturnInr <= 0)
+                ) {
+                    setError("Total Return (₹) must be greater than 0.");
+                    return;
+                }
+            }
         }
 
         const targetAgentId = session.role === "AGENT" ? session.agentId : agentId;
@@ -381,9 +440,10 @@ function NewCustomerContent() {
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        setPrincipalInr(10000);
-                                        setDurationDays(100);
-                                        setFixedTotalReturnInr(12000);
+                                        setPrincipalStr("10000");
+                                        setDurationDaysStr("100");
+                                        setRepaymentEveryDaysStr("1");
+                                        setFixedTotalReturnStr("12000");
                                         setFrequency("DAILY");
                                         setModel("FIXED_RETURN");
                                     }}
@@ -425,10 +485,10 @@ function NewCustomerContent() {
                                     </label>
                                     <input
                                         type="number"
-                                        min="0"
+                                        min="1"
                                         step="any"
-                                        value={principalInr}
-                                        onChange={(e) => setPrincipalInr(Number(e.target.value))}
+                                        value={principalStr}
+                                        onChange={(e) => setPrincipalStr(e.target.value)}
                                         className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
                                     />
                                 </div>
@@ -440,8 +500,8 @@ function NewCustomerContent() {
                                         type="number"
                                         min="1"
                                         step="1"
-                                        value={durationDays}
-                                        onChange={(e) => setDurationDays(Number(e.target.value))}
+                                        value={durationDaysStr}
+                                        onChange={(e) => setDurationDaysStr(e.target.value)}
                                         className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
                                     />
                                 </div>
@@ -452,12 +512,10 @@ function NewCustomerContent() {
                                         </label>
                                         <input
                                             type="number"
-                                            min="0"
+                                            min="1"
                                             step="any"
-                                            value={fixedTotalReturnInr}
-                                            onChange={(e) =>
-                                                setFixedTotalReturnInr(Number(e.target.value))
-                                            }
+                                            value={fixedTotalReturnStr}
+                                            onChange={(e) => setFixedTotalReturnStr(e.target.value)}
                                             className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
                                         />
                                     </div>
@@ -470,8 +528,8 @@ function NewCustomerContent() {
                                             type="number"
                                             min="0"
                                             step="any"
-                                            value={annualRatePct}
-                                            onChange={(e) => setAnnualRatePct(Number(e.target.value))}
+                                            value={annualRateStr}
+                                            onChange={(e) => setAnnualRateStr(e.target.value)}
                                             className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
                                         />
                                     </div>
@@ -484,15 +542,15 @@ function NewCustomerContent() {
                                         type="number"
                                         min="1"
                                         step="1"
-                                        value={repaymentEveryDays}
+                                        value={repaymentEveryDaysStr}
                                         onChange={(e) => {
-                                            const num = Math.max(1, Math.round(Number(e.target.value) || 1));
-                                            setRepaymentEveryDays(num);
+                                            const v = e.target.value;
+                                            setRepaymentEveryDaysStr(v);
+                                            const num = Math.round(Number(v) || 1);
                                             setFrequency(
                                                 num >= 28 ? "MONTHLY" : num === 7 ? "WEEKLY" : "DAILY"
                                             );
                                         }}
-                                        placeholder="e.g. 5, 30"
                                         className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
                                     />
                                 </div>
