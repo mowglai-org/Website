@@ -10,10 +10,11 @@ import {
     Volume2,
     VolumeX,
 } from "lucide-react";
-import { MortgageRecord } from "@/lib/secure-qa/types";
+import { KycSourceImage } from "@/lib/secure-qa/kycTypes";
 
 interface TopBarProps {
-    records: MortgageRecord[];
+    records: readonly KycSourceImage[];
+    processedImages?: ReadonlySet<string>;
     activeRecordId: string;
     onSelectRecord: (recordId: string) => void;
     muted: boolean;
@@ -28,6 +29,7 @@ interface TopBarProps {
 
 export function TopBar({
     records,
+    processedImages,
     activeRecordId,
     onSelectRecord,
     muted,
@@ -43,7 +45,7 @@ export function TopBar({
 
     return (
         <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-800 bg-[#0F172A] px-4 text-slate-100">
-            {/* 1. Left: Shield + SecureQA + Mortgage Data Verification */}
+            {/* 1. Left: Shield + SecureQA + Banking Information (KYC) */}
             <div className="flex min-w-0 items-center gap-2.5">
                 <Shield className="h-4 w-4 shrink-0 text-[#059669]" />
                 <span className="text-[13px] font-semibold tracking-tight text-white">
@@ -51,7 +53,7 @@ export function TopBar({
                 </span>
                 <span className="hidden h-3.5 w-px bg-slate-700 sm:inline-block" />
                 <span className="hidden truncate text-xs text-slate-400 sm:inline">
-                    Mortgage Data Verification
+                    Banking Information (KYC)
                 </span>
             </div>
 
@@ -63,8 +65,9 @@ export function TopBar({
                     className="h-7 max-w-[220px] rounded border border-slate-700 bg-slate-800/80 px-2.5 font-mono text-xs text-slate-100 outline-none focus:border-blue-500 sm:max-w-none"
                 >
                     {records.map((r) => (
-                        <option key={r.recordId} value={r.recordId}>
-                            #{r.recordId} — {r.fields.fullName}
+                        <option key={r.imageName} value={r.imageName}>
+                            {processedImages?.has(r.imageName) ? "✓ " : ""}
+                            {r.imageName}
                         </option>
                     ))}
                 </select>

@@ -12,6 +12,8 @@
   "app": {
     "windows": [
       {
+        "label": "main",
+        "contentProtected": true,
         "title": "SecureQA Workstation v1.0 — Mortgage Intake & Endpoint DLP",
         "url": "/secure-qa/",
         "width": 1440,

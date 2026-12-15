@@ -1,21 +1,45 @@
 use serde::Serialize;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-const BLOCKED_PROCESSES: &[&str] = &[
-    "chrome.exe",
-    "msedge.exe",
-    "snippingtool.exe",
-    "screenclippinghost.exe",
-    "discord.exe",
-    "telegram.exe",
-    "obs64.exe",
+/// Default "Zero External Apps" blacklist. Names are matched case-insensitively
+/// against the executable basename with any `.exe` suffix stripped, so one list
+/// covers Windows (`chrome.exe`), macOS (`Google Chrome`) and Linux (`firefox`).
+/// The frontend can replace it at runtime via `set_process_blacklist`.
+///
+/// NOTE: `msedgewebview2` (the WebView2 runtime hosting this app on Windows) is
+/// deliberately absent and is additionally hard-excluded in `is_protected_name`.
+const DEFAULT_BLOCKED_PROCESSES: &[&str] = &[
+    // Chat / collaboration
+    "discord",
+    "telegram",
+    "slack",
+    "whatsapp",
+    // External browsers
+    "chrome",
+    "google chrome",
+    "msedge",
+    "microsoft edge",
+    "firefox",
+    // Screen capture / recording
+    "obs",
+    "obs32",
+    "obs64",
+    "snippingtool",
+    "screenclippinghost",
+    "screencapture",
+    "screenshot",
+    // Remote access
+    "teamviewer",
+    "anydesk",
 ];
+
+const WATCHDOG_INTERVAL_MS: u64 = 500;
 
 #[derive(Default)]
 pub struct SecurityState {
@@ -24,6 +48,29 @@ pub struct SecurityState {
     pub watchdog_started: Arc<AtomicBool>,
     pub kiosk_active: Arc<AtomicBool>,
     pub clipboard_guard_active: Arc<AtomicBool>,
+    pub blacklist: Arc<Mutex<Vec<String>>>,
+}
+
+impl SecurityState {
+    fn new() -> Self {
+        Self {
+            blacklist: Arc::new(Mutex::new(
+                DEFAULT_BLOCKED_PROCESSES.iter().map(|s| s.to_string()).collect(),
+            )),
+            ..Default::default()
+        }
+    }
+}
+
+fn normalize_process_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let lower = base.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+}
+
+fn is_protected_name(name: &str) -> bool {
+    // Never terminate the runtime hosting this app.
+    name.starts_with("msedgewebview2") || name.starts_with("secureqa")
 }
 
 #[derive(Clone, Serialize)]
@@ -31,6 +78,8 @@ pub struct SecurityState {
 pub struct ProcessBlockedPayload {
     pub app_name: String,
     pub action: String,
+    pub pid: u32,
+    pub terminated: bool,
     pub timestamp: String,
 }
 
@@ -71,18 +120,48 @@ pub fn set_screen_capture_protection(
         });
     }
 
+    // macOS: NSWindow.sharingType = .none (window renders blank in
+    // Screenshot.app, Cmd+Shift+3/4/5, QuickTime, Zoom, etc.).
+    // Linux: no compositor-level equivalent; this is a no-op there.
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = window;
+        window
+            .set_content_protected(enabled)
+            .map_err(|e| format!("set_content_protected failed: {e}"))?;
         Ok(if enabled {
-            "Screen Blackout active".to_string()
+            if cfg!(target_os = "macos") {
+                "Screen Blackout active (NSWindowSharingNone)".to_string()
+            } else {
+                "Screen Blackout requested (not supported by this OS)".to_string()
+            }
         } else {
             "Screen Blackout turned off".to_string()
         })
     }
 }
 
-/// 2. Background Process Blocker via CreateToolhelp32Snapshot (1000ms interval)
+/// Replace the process blacklist (names are normalized the same way as scans).
+#[tauri::command]
+pub fn set_process_blacklist(
+    state: tauri::State<'_, SecurityState>,
+    names: Vec<String>,
+) -> Result<usize, String> {
+    let normalized: Vec<String> = names
+        .iter()
+        .map(|n| normalize_process_name(n))
+        .filter(|n| !n.is_empty() && !is_protected_name(n))
+        .collect();
+    let count = normalized.len();
+    *state
+        .blacklist
+        .lock()
+        .map_err(|_| "blacklist lock poisoned".to_string())? = normalized;
+    Ok(count)
+}
+
+/// 2. Background Process Watchdog (500ms) — terminates blacklisted processes.
+/// Windows: CreateToolhelp32Snapshot + TerminateProcess.
+/// macOS/Linux: `ps -axo pid=,comm=` + SIGKILL.
 #[tauri::command]
 pub fn start_process_watchdog(
     app_handle: tauri::AppHandle,
@@ -94,23 +173,39 @@ pub fn start_process_watchdog(
 
     if !state.watchdog_started.swap(true, Ordering::SeqCst) {
         let watchdog_active = Arc::clone(&state.watchdog_active);
+        let blacklist = Arc::clone(&state.blacklist);
 
         std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(1000));
+            std::thread::sleep(Duration::from_millis(WATCHDOG_INTERVAL_MS));
 
             if !watchdog_active.load(Ordering::Relaxed) {
                 continue;
             }
 
-            if let Some((app_name, action)) = scan_and_block_restricted_process() {
-                if let Some(win) = app_handle.get_webview_window("main") {
-                    let _ = win.set_focus();
-                }
-                let timestamp = chrono::Local::now().format("%I:%M %p").to_string();
+            let names = match blacklist.lock() {
+                Ok(guard) => guard.clone(),
+                Err(_) => continue,
+            };
+            let hits = scan_and_terminate(&names);
+            if hits.is_empty() {
+                continue;
+            }
+
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.set_focus();
+            }
+            let timestamp = chrono::Local::now().format("%H:%M:%S").to_string();
+            for (app_name, pid, terminated) in hits {
                 let payload = ProcessBlockedPayload {
                     app_name,
-                    action,
-                    timestamp,
+                    action: if terminated {
+                        "Process Terminated".to_string()
+                    } else {
+                        "Termination Failed (insufficient privileges)".to_string()
+                    },
+                    pid,
+                    terminated,
+                    timestamp: timestamp.clone(),
                 };
                 let _ = app_handle.emit("process-blocked", payload);
             }
@@ -118,76 +213,114 @@ pub fn start_process_watchdog(
     }
 
     Ok(if should_enable {
-        "Session Lock active".to_string()
+        format!("Process watchdog active ({WATCHDOG_INTERVAL_MS}ms)")
     } else {
-        "Session Lock paused".to_string()
+        "Process watchdog paused".to_string()
     })
 }
 
-fn scan_and_block_restricted_process() -> Option<(String, String)> {
-    #[cfg(target_os = "windows")]
-    {
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-            TH32CS_SNAPPROCESS,
+/// Returns (display name, pid, terminated) for every blacklisted process found.
+fn scan_and_terminate(blacklist: &[String]) -> Vec<(String, u32, bool)> {
+    let own_pid = std::process::id();
+    let mut hits = Vec::new();
+
+    for (pid, display_name) in list_processes() {
+        if pid == own_pid {
+            continue;
+        }
+        let normalized = normalize_process_name(&display_name);
+        if is_protected_name(&normalized) || !blacklist.iter().any(|b| *b == normalized) {
+            continue;
+        }
+        let terminated = terminate_process(pid);
+        hits.push((display_name, pid, terminated));
+    }
+    hits
+}
+
+#[cfg(target_os = "windows")]
+fn list_processes() -> Vec<(u32, String)> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return out;
         };
-        use windows::Win32::System::Threading::{
-            OpenProcess, TerminateProcess, PROCESS_TERMINATE,
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
         };
-
-        unsafe {
-            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
-            let mut entry = PROCESSENTRY32W {
-                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-                ..Default::default()
-            };
-
-            let mut blocked_match: Option<(String, String)> = None;
-
-            if Process32FirstW(snapshot, &mut entry).is_ok() {
-                loop {
-                    let len = entry
-                        .szExeFile
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(entry.szExeFile.len());
-                    let exe_name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                    let lower = exe_name.to_ascii_lowercase();
-
-                    if BLOCKED_PROCESSES.iter().any(|&blocked| blocked == lower) {
-                        let action = match OpenProcess(PROCESS_TERMINATE, false, entry.th32ProcessID)
-                        {
-                            Ok(proc_handle) => {
-                                let terminated = TerminateProcess(proc_handle, 1).is_ok();
-                                let _ = CloseHandle(proc_handle);
-                                if terminated {
-                                    "Terminated & Logged".to_string()
-                                } else {
-                                    "Blocked & Logged".to_string()
-                                }
-                            }
-                            Err(_) => "Blocked & Logged".to_string(),
-                        };
-                        blocked_match = Some((exe_name, action));
-                        break;
-                    }
-
-                    if Process32NextW(snapshot, &mut entry).is_err() {
-                        break;
-                    }
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                out.push((
+                    entry.th32ProcessID,
+                    String::from_utf16_lossy(&entry.szExeFile[..len]),
+                ));
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
                 }
             }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    out
+}
 
-            let _ = CloseHandle(snapshot);
-            return blocked_match;
+#[cfg(target_os = "windows")]
+fn terminate_process(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    unsafe {
+        match OpenProcess(PROCESS_TERMINATE, false, pid) {
+            Ok(handle) => {
+                let ok = TerminateProcess(handle, 1).is_ok();
+                let _ = CloseHandle(handle);
+                ok
+            }
+            Err(_) => false,
         }
     }
+}
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        None
-    }
+#[cfg(not(target_os = "windows"))]
+fn list_processes() -> Vec<(u32, String)> {
+    let Ok(output) = std::process::Command::new("ps")
+        .args(["-axo", "pid=,comm="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let (pid, comm) = line.split_once(char::is_whitespace)?;
+            let pid: u32 = pid.parse().ok()?;
+            // `comm` may be a full path on macOS (e.g. /Applications/Slack.app/Contents/MacOS/Slack).
+            let base = comm.trim().rsplit('/').next().unwrap_or(comm).to_string();
+            Some((pid, base))
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn terminate_process(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 /// 3. Kiosk Lockdown Mode + Emergency Exit Shortcut (Ctrl+Shift+U)
@@ -265,7 +398,21 @@ pub fn enforce_clipboard_guard(
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    if should_clear {
+        use std::io::Write;
+        if let Ok(mut child) = std::process::Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(stdin) = child.stdin.as_mut() {
+                let _ = stdin.write_all(b"");
+            }
+            let _ = child.wait();
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let _ = should_clear;
 
     Ok(if enabled {
@@ -275,16 +422,39 @@ pub fn enforce_clipboard_guard(
     })
 }
 
+/// 5. Supervisor PIN verification. The PIN lives outside the web bundle:
+/// set `SECUREQA_SUPERVISOR_PIN` in the environment; falls back to the demo PIN.
+#[tauri::command]
+pub fn verify_supervisor_pin(pin: String) -> bool {
+    let expected =
+        std::env::var("SECUREQA_SUPERVISOR_PIN").unwrap_or_else(|_| "1234".to_string());
+    let (a, b) = (pin.trim().as_bytes(), expected.as_bytes());
+    // Length check leaks only length; the byte comparison itself is constant-time.
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .manage(SecurityState::default())
+        .manage(SecurityState::new())
+        .setup(|app| {
+            // Protect the window from capture before the frontend even loads.
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_content_protected(true);
+                if let Some(state) = app.try_state::<SecurityState>() {
+                    state.capture_protection_active.store(true, Ordering::SeqCst);
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             set_screen_capture_protection,
+            set_process_blacklist,
             start_process_watchdog,
             set_kiosk_lockdown,
             enforce_clipboard_guard,
+            verify_supervisor_pin,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SecureQA Workstation");

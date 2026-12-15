@@ -1,6 +1,10 @@
+import { DEMO_SUPERVISOR_PIN } from "./securityPolicy";
+
 export interface ProcessBlockedEvent {
     appName: string;
     action: string;
+    pid: number;
+    terminated: boolean;
     timestamp: string;
 }
 
@@ -101,6 +105,27 @@ export async function enforceClipboardGuard(
             native: true,
             message: err instanceof Error ? err.message : String(err),
         };
+    }
+}
+
+export async function setProcessBlacklist(names: readonly string[]): Promise<number | null> {
+    const tauri = getTauriInternals();
+    if (!tauri) return null;
+    try {
+        return await tauri.invoke<number>("set_process_blacklist", { names: [...names] });
+    } catch {
+        return null;
+    }
+}
+
+/** Native check in the Tauri shell; demo PIN comparison in the browser preview. */
+export async function verifySupervisorPin(pin: string): Promise<boolean> {
+    const tauri = getTauriInternals();
+    if (!tauri) return pin.trim() === DEMO_SUPERVISOR_PIN;
+    try {
+        return await tauri.invoke<boolean>("verify_supervisor_pin", { pin });
+    } catch {
+        return false;
     }
 }
 

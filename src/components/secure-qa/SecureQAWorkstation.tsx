@@ -8,68 +8,67 @@ import {
     Separator,
     useGroupRef,
 } from "react-resizable-panels";
-import { FIELD_DEFINITIONS, MOCK_MORTGAGE_RECORDS } from "@/data/mockRecords";
+import { KYC_IMAGE_BATCH } from "@/data/kycRecords";
+import { useSecurityLockdown } from "@/hooks/useSecurityLockdown";
 import { useSoundAlert } from "@/hooks/useSoundAlert";
+import {
+    createAuditEvent,
+    exportSessionCsv,
+    SecurityAuditEvent,
+    SecurityEventInput,
+} from "@/lib/secure-qa/auditLog";
+import { emptyKycValues, KYC_FIELDS } from "@/lib/secure-qa/kycSchema";
+import { checkKycField, KycFieldCheck, normalizeKycRecord } from "@/lib/secure-qa/kycNormalizer";
+import { KycEntryValues, KycFieldKey, KycSummaryRow } from "@/lib/secure-qa/kycTypes";
+import { PROCESS_BLACKLIST } from "@/lib/secure-qa/securityPolicy";
 import {
     enforceClipboardGuard,
     isTauriRuntime,
     listenTauriEvent,
     ProcessBlockedEvent,
+    setProcessBlacklist,
     setScreenCaptureProtection,
     startProcessWatchdog,
 } from "@/lib/secure-qa/tauriBridge";
-import {
-    IntakeTabKey,
-    MasterSummaryRow,
-    MortgageFieldKey,
-    MortgageRecordFields,
-} from "@/lib/secure-qa/types";
-import { validateCharacterByCharacter } from "@/lib/secure-qa/validator";
 import { DataEntryForm } from "./DataEntryForm";
 import { LockdownModal } from "./LockdownModal";
 import { MasterSummaryGrid } from "./MasterSummaryGrid";
-import { BlockedAppEntry, SecurityMonitorPanel } from "./SecurityMonitorPanel";
+import { ScreenCaptureGuard } from "./ScreenCaptureGuard";
+import { SecurityMonitorPanel } from "./SecurityMonitorPanel";
 import { SourceDocumentViewer } from "./SourceDocumentViewer";
 import { TopBar } from "./TopBar";
 
-const EMPTY_FIELDS: MortgageRecordFields = {
-    fullName: "",
-    ssnSuffix: "",
-    dob: "",
-    applicantEmail: "",
-    propertyAddress: "",
-    valuationAmount: "",
-    loanType: "",
-    parcelNumber: "",
-    underwriterCode: "",
-    filingDate: "",
-    jurisdiction: "",
-    verificationStatus: "",
-};
-
 export function SecureQAWorkstation() {
-    const [activeRecordId, setActiveRecordId] = useState<string>(
-        MOCK_MORTGAGE_RECORDS[0].recordId
-    );
-    const [activeTab, setActiveTab] = useState<IntakeTabKey>("personal");
+    // Active image in the encrypted KYC batch (keyed by image name).
+    const [activeRecordId, setActiveRecordId] = useState<string>(KYC_IMAGE_BATCH[0].imageName);
+    const [view, setView] = useState<"entry" | "summary">("entry");
     const [entryMode, setEntryMode] = useState<"manual" | "assist">("manual");
 
-    const { muted, toggleMute, playErrorBeep, playDoubleWarning, playSuccessChime } =
-        useSoundAlert();
+    const {
+        muted,
+        toggleMute,
+        playErrorBeep,
+        playDoubleWarning,
+        playSuccessChime,
+        playSecurityAlarm,
+    } = useSoundAlert();
 
     // Win32 / Session Isolation state
     const [screenBlackout, setScreenBlackout] = useState<boolean>(false);
     const [sessionLockActive, setSessionLockActive] = useState<boolean>(true);
-    const [blockedEvents, setBlockedEvents] = useState<BlockedAppEntry[]>([]);
+    const [nativeRuntime, setNativeRuntime] = useState<boolean>(false);
+    // Append-only security audit log (newest first; entries are frozen).
+    const [auditLog, setAuditLog] = useState<readonly SecurityAuditEvent[]>([]);
+    const [violationCount, setViolationCount] = useState<number>(0);
 
-    const [formValues, setFormValues] = useState<MortgageRecordFields>({ ...EMPTY_FIELDS });
-    const [focusedField, setFocusedField] = useState<MortgageFieldKey>("fullName");
+    const [formValues, setFormValues] = useState<KycEntryValues>(emptyKycValues);
+    const [focusedField, setFocusedField] = useState<KycFieldKey>("recordNo");
     const [lastKey, setLastKey] = useState<string | null>(null);
     const [lastKeyMismatch, setLastKeyMismatch] = useState<boolean>(false);
 
     const [recordTypoCount, setRecordTypoCount] = useState<number>(0);
     const [usedAssistOnRecord, setUsedAssistOnRecord] = useState<boolean>(false);
-    const [summaryGrid, setSummaryGrid] = useState<MasterSummaryRow[]>([]);
+    const [summaryGrid, setSummaryGrid] = useState<KycSummaryRow[]>([]);
 
     const [toastMsg, setToastMsg] = useState<string | null>(null);
     const [lockdownOpen, setLockdownOpen] = useState<boolean>(false);
@@ -85,12 +84,31 @@ export function SecureQAWorkstation() {
     const workspaceGroupRef = useGroupRef();
     const dockGroupRef = useGroupRef();
 
-    const activeRecord = useMemo(
-        () =>
-            MOCK_MORTGAGE_RECORDS.find((r) => r.recordId === activeRecordId) ||
-            MOCK_MORTGAGE_RECORDS[0],
+    const activeImage = useMemo(
+        () => KYC_IMAGE_BATCH.find((r) => r.imageName === activeRecordId) ?? KYC_IMAGE_BATCH[0],
         [activeRecordId]
     );
+    // Expected value for every field, derived from the raw image extracts.
+    const normalized = useMemo(() => normalizeKycRecord(activeImage), [activeImage]);
+
+    const processed = useMemo(() => {
+        const map = new Map<string, "saved" | "deleted">();
+        for (const r of summaryGrid) {
+            if (!map.has(r.imageName)) map.set(r.imageName, r.status === "Deleted" ? "deleted" : "saved");
+        }
+        return map;
+    }, [summaryGrid]);
+    const processedSet = useMemo(() => new Set(processed.keys()), [processed]);
+
+    const activeRecordIdRef = useRef(activeRecordId);
+    useEffect(() => {
+        activeRecordIdRef.current = activeRecordId;
+    }, [activeRecordId]);
+
+    const logSecurityEvent = useCallback((input: SecurityEventInput) => {
+        const entry = createAuditEvent(input, activeRecordIdRef.current);
+        setAuditLog((prev) => Object.freeze([entry, ...prev]));
+    }, []);
 
     const showToast = useCallback((msg: string) => {
         setToastMsg(msg);
@@ -106,7 +124,12 @@ export function SecureQAWorkstation() {
     }, []);
 
     const triggerBlockedAppIntervention = useCallback(
-        (appName: string, actionStatus = "Process Terminated", customTime?: string) => {
+        (
+            appName: string,
+            actionStatus = "Process Terminated",
+            customTime?: string,
+            terminated = true
+        ) => {
             stopAutoType();
             playDoubleWarning();
             const timeLabel =
@@ -118,18 +141,14 @@ export function SecureQAWorkstation() {
             setBlockedProcessName(appName);
             setBlockedActionStatus(actionStatus);
             setLockdownOpen(true);
-            setBlockedEvents((prev) =>
-                [
-                    {
-                        id: `blk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                        appName,
-                        timestamp: timeLabel,
-                    },
-                    ...prev,
-                ].slice(0, 20)
-            );
+            setViolationCount((n) => n + 1);
+            logSecurityEvent({
+                type: terminated ? "PROCESS_TERMINATED" : "PROCESS_TERMINATION_FAILED",
+                target: appName,
+                detail: `${actionStatus} at ${timeLabel}; UI locked pending Supervisor PIN`,
+            });
         },
-        [playDoubleWarning, stopAutoType]
+        [logSecurityEvent, playDoubleWarning, stopAutoType]
     );
 
     // Initialize Tauri Win32 hooks & process-blocked event listener on mount
@@ -138,16 +157,21 @@ export function SecureQAWorkstation() {
 
         const initTauri = async () => {
             if (isTauriRuntime()) {
+                setNativeRuntime(true);
+                await setProcessBlacklist(PROCESS_BLACKLIST);
                 await startProcessWatchdog(true);
-                await enforceClipboardGuard(true, false);
+                await enforceClipboardGuard(true, true);
+                const cap = await setScreenCaptureProtection(true);
+                setScreenBlackout(cap.ok);
 
                 unlistenBlocked = await listenTauriEvent<ProcessBlockedEvent>(
                     "process-blocked",
                     (payload) => {
                         triggerBlockedAppIntervention(
-                            payload.appName,
+                            `${payload.appName} (pid ${payload.pid})`,
                             payload.action,
-                            payload.timestamp
+                            payload.timestamp,
+                            payload.terminated
                         );
                     }
                 );
@@ -165,101 +189,120 @@ export function SecureQAWorkstation() {
         const next = !screenBlackout;
         setScreenBlackout(next);
         const res = await setScreenCaptureProtection(next);
+        logSecurityEvent({
+            type: "POLICY_CHANGED",
+            target: "Screen capture protection",
+            detail: `${next ? "Enabled" : "Disabled"}: ${res.message}`,
+        });
         showToast(res.message);
-    }, [screenBlackout, showToast]);
+    }, [logSecurityEvent, screenBlackout, showToast]);
 
     const handleToggleSessionLock = useCallback(async () => {
         const next = !sessionLockActive;
         setSessionLockActive(next);
         const res = await startProcessWatchdog(next);
+        logSecurityEvent({
+            type: "POLICY_CHANGED",
+            target: "Session lock",
+            detail: `${next ? "Enabled" : "Disabled"}: ${res.message}`,
+        });
         showToast(res.message);
-    }, [sessionLockActive, showToast]);
+    }, [logSecurityEvent, sessionLockActive, showToast]);
 
-    // Intercept PrintScreen, Ctrl+C, Ctrl+X when Session Lock is active
-    useEffect(() => {
-        const onKeyDown = (e: KeyboardEvent) => {
-            if (!sessionLockActive) return;
+    // Global capture / clipboard / navigation guard (masking + audit)
+    const handleMask = useCallback(() => {
+        stopAutoType();
+        playSecurityAlarm();
+    }, [playSecurityAlarm, stopAutoType]);
 
-            if (e.key === "PrintScreen") {
-                e.preventDefault();
-                playErrorBeep();
-                void enforceClipboardGuard(true, true);
-                showToast("Screen capture blocked — active borrower data protected");
-                return;
-            }
-            if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
-                const k = e.key.toLowerCase();
-                if (k === "c" || k === "x") {
-                    e.preventDefault();
-                    playErrorBeep();
-                    void enforceClipboardGuard(true, true);
-                    showToast("Copy & Cut disabled while borrower record is open");
-                }
-            }
-        };
-        window.addEventListener("keydown", onKeyDown);
-        return () => window.removeEventListener("keydown", onKeyDown);
-    }, [playErrorBeep, sessionLockActive, showToast]);
+    const captureGuard = useSecurityLockdown({
+        enabled: sessionLockActive,
+        onEvent: logSecurityEvent,
+        onMask: handleMask,
+    });
+
+    const handleHardwareInputBlocked = useCallback(
+        (field: KycFieldKey, key: string) => {
+            playErrorBeep();
+            logSecurityEvent({
+                type: "HARDWARE_INPUT_BLOCKED",
+                target: field,
+                detail: `Hardware key "${key.length === 1 ? "•" : key}" rejected on PII field; virtual keyboard required`,
+            });
+            showToast("Hardware keyboard disabled for PII — use the virtual keyboard");
+        },
+        [logSecurityEvent, playErrorBeep, showToast]
+    );
 
     useEffect(() => {
         return () => stopAutoType();
     }, [stopAutoType]);
 
-    const handleSelectRecord = (recordId: string) => {
+    const resetForm = useCallback(() => {
         stopAutoType();
-        setActiveRecordId(recordId);
-        setFormValues({ ...EMPTY_FIELDS });
+        setFormValues(emptyKycValues());
         setRecordTypoCount(0);
         setUsedAssistOnRecord(false);
-        setActiveTab("personal");
-        setFocusedField("fullName");
+        setFocusedField("recordNo");
         setLastKey(null);
         setLastKeyMismatch(false);
+    }, [stopAutoType]);
+
+    const handleSelectRecord = (imageName: string) => {
+        resetForm();
+        setActiveRecordId(imageName);
+        setView("entry");
     };
 
+    const fieldChecks = useMemo(() => {
+        const map = {} as Record<KycFieldKey, KycFieldCheck>;
+        for (const def of KYC_FIELDS) {
+            map[def.key] = checkKycField(def.rule, formValues[def.key], normalized[def.key]);
+        }
+        return map;
+    }, [formValues, normalized]);
+
     const handleFieldChange = useCallback(
-        (fieldKey: MortgageFieldKey, nextValue: string) => {
-            const expected = activeRecord.fields[fieldKey];
+        (fieldKey: KycFieldKey, nextValue: string) => {
+            const def = KYC_FIELDS.find((d) => d.key === fieldKey)!;
             const prevValue = formValues[fieldKey];
-            const prevCheck = validateCharacterByCharacter(prevValue, expected);
-            const nextCheck = validateCharacterByCharacter(nextValue, expected);
+            const prevCheck = checkKycField(def.rule, prevValue, normalized[fieldKey]);
+            const nextCheck = checkKycField(def.rule, nextValue, normalized[fieldKey]);
 
             setFormValues((prev) => ({ ...prev, [fieldKey]: nextValue }));
 
             const isTypingForward = nextValue.length > prevValue.length;
-            if (isTypingForward) {
-                setLastKey(nextValue[nextValue.length - 1]);
-            }
+            if (isTypingForward) setLastKey(nextValue[nextValue.length - 1]);
 
-            if (isTypingForward && nextCheck.mismatchCount > prevCheck.mismatchCount) {
+            if (isTypingForward && nextCheck.status === "mismatch") {
                 setLastKeyMismatch(true);
                 playErrorBeep();
-                setRecordTypoCount((c) => c + 1);
+                // Count a typo once per new error, not on every keystroke after it.
+                if (prevCheck.status !== "mismatch") setRecordTypoCount((c) => c + 1);
             } else {
                 setLastKeyMismatch(false);
             }
         },
-        [activeRecord, formValues, playErrorBeep]
+        [formValues, normalized, playErrorBeep]
     );
 
     const handleVirtualKeyPress = (key: string) => {
-        setUsedAssistOnRecord(true);
+        if (entryMode === "assist") setUsedAssistOnRecord(true);
         const current = formValues[focusedField];
         if (key === "BACK") {
             handleFieldChange(focusedField, current.slice(0, -1));
             return;
         }
-        const charToAdd = key === "SPACE" ? " " : key;
-        const expected = activeRecord.fields[focusedField];
-        const expectedChar = expected[current.length];
-        const resolvedChar =
-            expectedChar && expectedChar.toLowerCase() === charToAdd.toLowerCase()
+        // Auto-Assist resolves letter casing to the normalised target; Manual types literally.
+        const expectedChar = normalized[focusedField].expected[current.length];
+        const resolved =
+            entryMode === "assist" && expectedChar && expectedChar.toLowerCase() === key.toLowerCase()
                 ? expectedChar
-                : charToAdd;
-        handleFieldChange(focusedField, current + resolvedChar);
+                : key;
+        handleFieldChange(focusedField, current + resolved);
     };
 
-    const handleToggleAutoTypeCurrentTab = () => {
+    const handleToggleAutoFill = () => {
         if (autoTyping) {
             stopAutoType();
             return;
@@ -269,105 +312,135 @@ export function SecureQAWorkstation() {
         setUsedAssistOnRecord(true);
         setAutoTyping(true);
 
-        const tabDefs = FIELD_DEFINITIONS.filter((d) => d.tab === activeTab);
+        // Fill every field that is not yet verified, starting from the focused one.
+        const startIdx = Math.max(0, KYC_FIELDS.findIndex((d) => d.key === focusedField));
+        const order = [...KYC_FIELDS.slice(startIdx), ...KYC_FIELDS.slice(0, startIdx)].filter(
+            (d) => fieldChecks[d.key].status !== "verified"
+        );
         let idx = 0;
         let charIdx = 0;
         let working = { ...formValues };
 
         const step = () => {
-            if (idx >= tabDefs.length) {
+            if (idx >= order.length) {
                 setAutoTyping(false);
                 autoTypeTimerRef.current = null;
                 return;
             }
-            const item = tabDefs[idx];
-            const target = activeRecord.fields[item.key];
-            setFocusedField(item.key);
-
+            const item = order[idx];
+            const target = normalized[item.key].expected;
+            if (charIdx === 0) {
+                working = { ...working, [item.key]: "" };
+                setFocusedField(item.key);
+            }
             if (charIdx < target.length) {
-                const updatedVal = target.slice(0, charIdx + 1);
-                working = { ...working, [item.key]: updatedVal };
+                working = { ...working, [item.key]: target.slice(0, charIdx + 1) };
                 setFormValues(working);
                 setLastKey(target[charIdx]);
                 setLastKeyMismatch(false);
                 charIdx += 1;
-                autoTypeTimerRef.current = window.setTimeout(step, 45);
+                autoTypeTimerRef.current = window.setTimeout(step, 18);
             } else {
                 idx += 1;
                 charIdx = 0;
-                autoTypeTimerRef.current = window.setTimeout(step, 120);
+                autoTypeTimerRef.current = window.setTimeout(step, 60);
             }
         };
 
-        autoTypeTimerRef.current = window.setTimeout(step, 90);
+        autoTypeTimerRef.current = window.setTimeout(step, 60);
     };
 
-    const handleClearTab = () => {
-        stopAutoType();
-        const tabKeys = FIELD_DEFINITIONS.filter((d) => d.tab === activeTab).map((d) => d.key);
-        setFormValues((prev) => {
-            const next = { ...prev };
-            for (const k of tabKeys) next[k] = "";
-            return next;
-        });
-    };
+    const verifiedCount = KYC_FIELDS.filter((d) => fieldChecks[d.key].status === "verified").length;
 
-    const fieldStatuses = useMemo(() => {
-        const map = {} as Record<MortgageFieldKey, ReturnType<typeof validateCharacterByCharacter>>;
-        for (const def of FIELD_DEFINITIONS) {
-            map[def.key] = validateCharacterByCharacter(
-                formValues[def.key],
-                activeRecord.fields[def.key]
-            );
+    const advanceToNextImage = (justDone: string) => {
+        const done = new Set(processedSet).add(justDone);
+        const curIdx = KYC_IMAGE_BATCH.findIndex((r) => r.imageName === justDone);
+        for (let step = 1; step <= KYC_IMAGE_BATCH.length; step++) {
+            const next = KYC_IMAGE_BATCH[(curIdx + step) % KYC_IMAGE_BATCH.length];
+            if (!done.has(next.imageName)) {
+                handleSelectRecord(next.imageName);
+                return;
+            }
         }
-        return map;
-    }, [activeRecord, formValues]);
+        resetForm();
+        setView("summary");
+        showToast("Batch complete — all images processed");
+    };
 
-    const verifiedCount = FIELD_DEFINITIONS.filter(
-        (d) => fieldStatuses[d.key].status === "verified"
-    ).length;
+    const nowLabel = () =>
+        new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
-    const handleCommitRecord = () => {
-        if (verifiedCount !== FIELD_DEFINITIONS.length) return;
+    const handleSave = () => {
+        if (verifiedCount !== KYC_FIELDS.length) return;
         playSuccessChime();
-        const nowStr = new Date().toLocaleTimeString("en-US", {
-            hour: "numeric",
-            minute: "2-digit",
-        });
         setSummaryGrid((prev) => [
             {
                 id: `sum-${Date.now()}`,
-                recordId: activeRecord.recordId,
-                applicantName: activeRecord.fields.fullName,
-                loanValuation: activeRecord.fields.valuationAmount,
+                imageName: activeImage.imageName,
+                recordNo: formValues.recordNo,
+                values: { ...formValues },
                 typosCaught: recordTypoCount,
                 entryMode: usedAssistOnRecord || entryMode === "assist" ? "Auto-Assist" : "Manual",
                 status: "100% Verified",
-                timestamp: nowStr,
+                timestamp: nowLabel(),
             },
-            ...prev,
+            ...prev.filter((r) => r.imageName !== activeImage.imageName),
         ]);
+        advanceToNextImage(activeImage.imageName);
+    };
 
-        const curIdx = MOCK_MORTGAGE_RECORDS.findIndex((r) => r.recordId === activeRecordId);
-        const nextRec = MOCK_MORTGAGE_RECORDS[(curIdx + 1) % MOCK_MORTGAGE_RECORDS.length];
-        handleSelectRecord(nextRec.recordId);
+    const handleDelete = () => {
+        setSummaryGrid((prev) => [
+            {
+                id: `sum-${Date.now()}`,
+                imageName: activeImage.imageName,
+                recordNo: normalized.recordNo.expected,
+                values: null,
+                typosCaught: recordTypoCount,
+                entryMode: "Manual",
+                status: "Deleted",
+                timestamp: nowLabel(),
+            },
+            ...prev.filter((r) => r.imageName !== activeImage.imageName),
+        ]);
+        showToast(`${activeImage.imageName} discarded from batch`);
+        advanceToNextImage(activeImage.imageName);
+    };
+
+    const formActions = {
+        onNew: resetForm,
+        onSave: handleSave,
+        onDelete: handleDelete,
+        onCancel: () => {
+            stopAutoType();
+            setFormValues((prev) => ({ ...prev, [focusedField]: "" }));
+            setLastKeyMismatch(false);
+        },
+        onClose: () => {
+            stopAutoType();
+            setView("summary");
+        },
+        onBackup: () => {
+            exportSessionCsv(summaryGrid, auditLog);
+            showToast("Backup CSV downloaded (summary + audit log)");
+        },
     };
 
     const workspaceContent = (
         <DataEntryForm
-            activeRecord={activeRecord}
-            activeTab={activeTab}
-            onSelectTab={setActiveTab}
+            image={activeImage}
+            normalized={normalized}
+            view={view}
+            onChangeView={setView}
             entryMode={entryMode}
             onChangeEntryMode={(mode) => {
                 stopAutoType();
                 setEntryMode(mode);
             }}
             autoTyping={autoTyping}
-            onToggleAutoTypeCurrentTab={handleToggleAutoTypeCurrentTab}
-            onClearTab={handleClearTab}
+            onToggleAutoFill={handleToggleAutoFill}
             formValues={formValues}
-            fieldStatuses={fieldStatuses}
+            fieldChecks={fieldChecks}
             focusedField={focusedField}
             onFocusField={setFocusedField}
             onFieldChange={handleFieldChange}
@@ -375,14 +448,33 @@ export function SecureQAWorkstation() {
             lastKeyMismatch={lastKeyMismatch}
             onVirtualKeyPress={handleVirtualKeyPress}
             verifiedCount={verifiedCount}
-            onCommitRecord={handleCommitRecord}
+            summaryRows={summaryGrid}
+            actions={formActions}
+            masked={captureGuard.masked}
+            hardwareInputLocked={sessionLockActive}
+            onHardwareInputBlocked={handleHardwareInputBlocked}
+        />
+    );
+
+    const sourceViewer = (
+        <SourceDocumentViewer
+            batch={KYC_IMAGE_BATCH}
+            activeImage={activeImage}
+            processed={processed}
+            onSelectImage={handleSelectRecord}
+            focusedField={focusedField}
+            masked={captureGuard.masked}
         />
     );
 
     const processGuardContent = (
         <SecurityMonitorPanel
             sessionLockActive={sessionLockActive}
-            blockedEvents={blockedEvents}
+            nativeRuntime={nativeRuntime}
+            captureProtectionNative={nativeRuntime && screenBlackout}
+            processViolationActive={lockdownOpen}
+            captureMaskActive={captureGuard.masked}
+            auditLog={auditLog}
             onTestExternalAppBlock={() =>
                 triggerBlockedAppIntervention("SnippingTool.exe", "Process Terminated")
             }
@@ -393,7 +485,8 @@ export function SecureQAWorkstation() {
         <div className="flex min-h-screen w-full flex-col bg-[#F8FAFC] text-slate-900 lg:h-screen lg:overflow-hidden">
             {/* 48px Streamlined Top Bar */}
             <TopBar
-                records={MOCK_MORTGAGE_RECORDS}
+                records={KYC_IMAGE_BATCH}
+                processedImages={processedSet}
                 activeRecordId={activeRecordId}
                 onSelectRecord={handleSelectRecord}
                 muted={muted}
@@ -436,10 +529,7 @@ export function SecureQAWorkstation() {
                                 minSize="25%"
                                 maxSize="70%"
                             >
-                                <SourceDocumentViewer
-                                    activeRecord={activeRecord}
-                                    focusedField={focusedField}
-                                />
+                                {sourceViewer}
                             </Panel>
 
                             <Separator
@@ -487,7 +577,7 @@ export function SecureQAWorkstation() {
                             className="h-full w-full"
                         >
                             <Panel id="master-grid" defaultSize="60%" minSize="30%">
-                                <MasterSummaryGrid rows={summaryGrid} />
+                                <MasterSummaryGrid rows={summaryGrid} auditLog={auditLog} />
                             </Panel>
 
                             <Separator
@@ -513,21 +603,44 @@ export function SecureQAWorkstation() {
 
             {/* Mobile / Tablet Stacked Fallback */}
             <div className="flex flex-1 flex-col divide-y divide-[#E2E8F0] lg:hidden">
-                <SourceDocumentViewer
-                    activeRecord={activeRecord}
-                    focusedField={focusedField}
-                />
+                {sourceViewer}
                 {workspaceContent}
-                <MasterSummaryGrid rows={summaryGrid} />
+                <MasterSummaryGrid rows={summaryGrid} auditLog={auditLog} />
                 {processGuardContent}
             </div>
 
             <LockdownModal
                 open={lockdownOpen}
                 processName={blockedProcessName}
-                recordId={activeRecord.recordId}
+                recordId={activeImage.imageName}
                 actionStatus={blockedActionStatus}
-                onResume={() => setLockdownOpen(false)}
+                violationCount={violationCount}
+                onResume={() => {
+                    logSecurityEvent({
+                        type: "SUPERVISOR_OVERRIDE",
+                        target: blockedProcessName,
+                        detail: `Supervisor PIN accepted; ${violationCount} violation(s) acknowledged`,
+                    });
+                    setViolationCount(0);
+                    setLockdownOpen(false);
+                }}
+                onPinRejected={() =>
+                    logSecurityEvent({
+                        type: "SUPERVISOR_PIN_REJECTED",
+                        target: blockedProcessName,
+                        detail: "Invalid Supervisor PIN entered on lockdown modal",
+                    })
+                }
+            />
+
+            <ScreenCaptureGuard
+                masked={captureGuard.masked}
+                reason={captureGuard.reason}
+                trigger={captureGuard.trigger}
+                maskedAt={captureGuard.maskedAt}
+                cooldownRemaining={captureGuard.cooldownRemaining}
+                windowFocused={captureGuard.windowFocused}
+                onDismiss={captureGuard.dismissMask}
             />
         </div>
     );

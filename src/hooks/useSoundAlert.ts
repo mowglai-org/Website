@@ -79,6 +79,28 @@ export function useSoundAlert() {
         });
     }, [getCtx, muted]);
 
+    /** Distinct three-pulse descending siren for security interceptions. */
+    const playSecurityAlarm = useCallback(() => {
+        if (muted) return;
+        const ctx = getCtx();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        [0, 0.18, 0.36].forEach((offset) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            const start = now + offset;
+            osc.type = "square";
+            osc.frequency.setValueAtTime(1320, start);
+            osc.frequency.exponentialRampToValueAtTime(660, start + 0.15);
+            gain.gain.setValueAtTime(0.1, start);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.16);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(start);
+            osc.stop(start + 0.17);
+        });
+    }, [getCtx, muted]);
+
     const toggleMute = useCallback(() => setMuted((m) => !m), []);
 
     return {
@@ -87,5 +109,6 @@ export function useSoundAlert() {
         playErrorBeep,
         playDoubleWarning,
         playSuccessChime,
+        playSecurityAlarm,
     };
 }
