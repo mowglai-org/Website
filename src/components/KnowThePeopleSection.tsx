@@ -19,7 +19,7 @@ const PEOPLE_QUOTES = [
     },
     {
         name: "Arati Sabat",
-        role: "Lead Generation & Marketing",
+        role: "Lead, Operations & Marketing",
         image: "/team/arati-sabat.jpg",
         quote: "I help uncover the right opportunities, connect with promising leads, and support marketing that brings Mowglai's work to the people who need it.",
     },
