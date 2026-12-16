@@ -14,12 +14,14 @@
       {
         "label": "main",
         "contentProtected": true,
-        "title": "SecureQA Workstation v1.0 — Mortgage Intake & Endpoint DLP",
+        "alwaysOnTop": true,
+        "transparent": true,
+        "title": "SecureQA Workstation v1.0 — Banking Information (KYC)",
         "url": "/secure-qa/",
         "width": 1440,
         "height": 900,
-        "minWidth": 1024,
-        "minHeight": 700,
+        "minWidth": 280,
+        "minHeight": 56,
         "resizable": true,
         "center": true
       }

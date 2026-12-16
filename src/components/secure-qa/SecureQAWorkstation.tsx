@@ -18,7 +18,12 @@ import {
     SecurityEventInput,
 } from "@/lib/secure-qa/auditLog";
 import { emptyKycValues, KYC_FIELDS } from "@/lib/secure-qa/kycSchema";
-import { checkKycField, KycFieldCheck, normalizeKycRecord } from "@/lib/secure-qa/kycNormalizer";
+import {
+    checkKycField,
+    expectedValues,
+    KycFieldCheck,
+    normalizeKycRecord,
+} from "@/lib/secure-qa/kycNormalizer";
 import { KycEntryValues, KycFieldKey, KycSummaryRow } from "@/lib/secure-qa/kycTypes";
 import { PROCESS_BLACKLIST } from "@/lib/secure-qa/securityPolicy";
 import {
@@ -29,15 +34,20 @@ import {
     ProcessBlockedEvent,
     setProcessBlacklist,
     setScreenCaptureProtection,
+    setWindowMode,
     startProcessWatchdog,
     syncRecordToExternalWindow,
+    WindowMode,
+    WindowModeAdaptedEvent,
 } from "@/lib/secure-qa/tauriBridge";
 import { ExtractedKeyframe } from "@/utils/videoFrameExtractor";
 import { DataEntryForm } from "./DataEntryForm";
+import { FloatingActionPill } from "./FloatingActionPill";
 import { LockdownModal } from "./LockdownModal";
 import { MasterSummaryGrid } from "./MasterSummaryGrid";
 import { ScreenCaptureGuard } from "./ScreenCaptureGuard";
 import { SecurityMonitorPanel } from "./SecurityMonitorPanel";
+import { SimulatedClientWindow } from "./SimulatedClientWindow";
 import { SourceDocumentViewer } from "./SourceDocumentViewer";
 import { TopBar } from "./TopBar";
 import { VideoIngestModal } from "./VideoIngestModal";
@@ -93,6 +103,14 @@ export function SecureQAWorkstation() {
     const [externalMismatch, setExternalMismatch] = useState<ExternalFieldMismatchEvent | null>(
         null
     );
+    const [windowMode, setWindowModeState] = useState<WindowMode>("overlay");
+    const [clientValues, setClientValues] = useState<KycEntryValues>(emptyKycValues);
+    const [clientFillProgress, setClientFillProgress] = useState<{
+        current: number;
+        total: number;
+    } | null>(null);
+    const [clientActiveField, setClientActiveField] = useState<KycFieldKey | null>(null);
+    const [clientInvalidField, setClientInvalidField] = useState<KycFieldKey | null>(null);
 
     // Resizable panel group refs (double-click any separator to reset)
     const verticalGroupRef = useGroupRef();
@@ -234,7 +252,10 @@ export function SecureQAWorkstation() {
                 const def = KYC_FIELDS[idx];
                 const val = frame.normalizedValues[def.key];
                 setFocusedField(def.key);
+                setClientActiveField(def.key);
+                setClientFillProgress({ current: idx + 1, total: KYC_FIELDS.length });
                 setFormValues((prev) => ({ ...prev, [def.key]: val }));
+                setClientValues((prev) => ({ ...prev, [def.key]: val }));
                 setSyncedMirrorFeed((prev) =>
                     [`[SYNCED → Client App] ${def.label}: ${val}`, ...prev].slice(0, 8)
                 );
@@ -245,6 +266,92 @@ export function SecureQAWorkstation() {
             autoTypeTimerRef.current = window.setTimeout(step, 60);
         },
         [logSecurityEvent, showToast, stopAutoType]
+    );
+
+    const handleChangeWindowMode = useCallback(
+        async (mode: WindowMode) => {
+            setWindowModeState(mode);
+            const res = await setWindowMode(mode, "BANKING INFORMATION");
+            showToast(res.message);
+        },
+        [showToast]
+    );
+
+    const handleClientWindowFieldEdit = useCallback(
+        (key: KycFieldKey, nextVal: string) => {
+            setClientValues((prev) => ({ ...prev, [key]: nextVal }));
+            const def = KYC_FIELDS.find((f) => f.key === key) ?? KYC_FIELDS[0];
+            const check = checkKycField(def.rule, nextVal, normalized[key]);
+            if (check.status === "mismatch") {
+                setClientInvalidField(key);
+                triggerExternalMismatch({
+                    fieldKey: def.key,
+                    fieldLabel: def.label,
+                    enteredValue: nextVal,
+                    expectedValue: normalized[key].expected,
+                    ruleMessage: check.message ?? def.ruleHint,
+                    timestamp: new Date().toLocaleTimeString("en-US", { hour12: true }),
+                });
+            } else {
+                setClientInvalidField(null);
+                if (externalMismatch?.fieldKey === key) {
+                    setExternalMismatch(null);
+                }
+            }
+        },
+        [externalMismatch?.fieldKey, normalized, triggerExternalMismatch]
+    );
+
+    const handlePillAutoFill = useCallback(
+        (frame?: ExtractedKeyframe) => {
+            const targetVals = frame ? frame.normalizedValues : expectedValues(normalized);
+            const targetImage = frame ? frame.sourceImage : activeImage;
+            if (frame) {
+                setActiveRecordId(frame.sourceImage.imageName);
+            }
+            stopAutoType();
+            setClientValues(emptyKycValues());
+            setFormValues(emptyKycValues());
+            setClientInvalidField(null);
+            setExternalMismatch(null);
+            setAutoTyping(true);
+            setClientSyncState("SYNCING");
+
+            let idx = 0;
+            const step = () => {
+                if (idx >= KYC_FIELDS.length) {
+                    setAutoTyping(false);
+                    setClientFillProgress(null);
+                    setClientActiveField(null);
+                    setClientSyncState("MIRRORED");
+                    autoTypeTimerRef.current = null;
+                    void syncRecordToExternalWindow(targetVals, "BANKING INFORMATION").then(
+                        (res) => {
+                            logSecurityEvent({
+                                type: "CLIENT_SYNC",
+                                target: targetImage.imageName,
+                                detail: res.message,
+                            });
+                            showToast(res.message);
+                        }
+                    );
+                    return;
+                }
+                const def = KYC_FIELDS[idx];
+                const val = targetVals[def.key];
+                setClientActiveField(def.key);
+                setClientFillProgress({ current: idx + 1, total: KYC_FIELDS.length });
+                setClientValues((prev) => ({ ...prev, [def.key]: val }));
+                setFormValues((prev) => ({ ...prev, [def.key]: val }));
+                setSyncedMirrorFeed((prev) =>
+                    [`[SYNCED → Client App] ${def.label}: ${val}`, ...prev].slice(0, 8)
+                );
+                idx += 1;
+                autoTypeTimerRef.current = window.setTimeout(step, 60);
+            };
+            autoTypeTimerRef.current = window.setTimeout(step, 60);
+        },
+        [activeImage, logSecurityEvent, normalized, showToast, stopAutoType]
     );
 
     const handleRunBatchAutoFill = useCallback(
@@ -266,10 +373,11 @@ export function SecureQAWorkstation() {
         [runAnimatedFrameFill]
     );
 
-    // Initialize Tauri Win32 hooks & process-blocked / external-mismatch listeners on mount
+    // Initialize Tauri Win32 hooks & process-blocked / external-mismatch / window-mode-adapted listeners
     useEffect(() => {
         let unlistenBlocked: (() => void) | null = null;
         let unlistenMismatch: (() => void) | null = null;
+        let unlistenAdapted: (() => void) | null = null;
 
         const initTauri = async () => {
             if (isTauriRuntime()) {
@@ -298,6 +406,14 @@ export function SecureQAWorkstation() {
                         triggerExternalMismatch(payload);
                     }
                 );
+
+                unlistenAdapted = await listenTauriEvent<WindowModeAdaptedEvent>(
+                    "window-mode-adapted",
+                    (payload) => {
+                        setWindowModeState(payload.mode);
+                        showToast(payload.reason);
+                    }
+                );
             }
         };
 
@@ -306,8 +422,9 @@ export function SecureQAWorkstation() {
         return () => {
             if (unlistenBlocked) unlistenBlocked();
             if (unlistenMismatch) unlistenMismatch();
+            if (unlistenAdapted) unlistenAdapted();
         };
-    }, [triggerBlockedAppIntervention, triggerExternalMismatch]);
+    }, [showToast, triggerBlockedAppIntervention, triggerExternalMismatch]);
 
     const handleToggleScreenBlackout = useCallback(async () => {
         const next = !screenBlackout;
@@ -626,6 +743,8 @@ export function SecureQAWorkstation() {
                 onOpenVideoIngest={() => setVideoIngestOpen(true)}
                 clientSyncState={clientSyncState}
                 onToggleClientMirror={() => setClientMirrorOpen((v) => !v)}
+                windowMode={windowMode}
+                onChangeWindowMode={(m) => void handleChangeWindowMode(m)}
             />
 
             {/* External Entry Mismatch Detected Banner (Client Software -> SecureQA Beep Guard) */}
@@ -691,7 +810,52 @@ export function SecureQAWorkstation() {
                 </div>
             )}
 
-            {/* Desktop IDE-style Resizable Split Panes */}
+            {/* Mode C: Floating Action Pill over Simulated Client Banking Information Window */}
+            {windowMode === "pill" && (
+                <div className="relative flex-1 overflow-hidden p-3">
+                    <SimulatedClientWindow
+                        imageName={activeImage.imageName}
+                        values={clientValues}
+                        activeFieldKey={clientActiveField}
+                        invalidFieldKey={clientInvalidField}
+                        onFieldEdit={handleClientWindowFieldEdit}
+                    />
+                    <FloatingActionPill
+                        activeImageName={activeImage.imageName}
+                        fillingProgress={clientFillProgress}
+                        guardActive={sessionLockActive}
+                        externalMismatch={externalMismatch}
+                        onDismissMismatch={() => {
+                            setExternalMismatch(null);
+                            setClientInvalidField(null);
+                        }}
+                        onAutoFillClientForm={handlePillAutoFill}
+                        onExpandWorkstation={() => void handleChangeWindowMode("overlay")}
+                    />
+                </div>
+            )}
+
+            {/* Mode B: Docked Split-Screen (55% Client Software / 45% SecureQA) */}
+            {windowMode === "split" && (
+                <div className="flex flex-1 flex-col gap-2 overflow-hidden p-2 lg:flex-row">
+                    <div className="h-[50vh] w-full lg:h-full lg:w-[55%]">
+                        <SimulatedClientWindow
+                            imageName={activeImage.imageName}
+                            values={formValues}
+                            activeFieldKey={focusedField}
+                            invalidFieldKey={clientInvalidField}
+                            onFieldEdit={handleClientWindowFieldEdit}
+                            compact
+                        />
+                    </div>
+                    <div className="flex h-[50vh] w-full flex-col overflow-hidden rounded border border-[#E2E8F0] bg-white lg:h-full lg:w-[45%]">
+                        {workspaceContent}
+                    </div>
+                </div>
+            )}
+
+            {/* Mode A: Desktop IDE-style Resizable Split Panes */}
+            {windowMode === "overlay" && (
             <div className="hidden flex-1 overflow-hidden lg:flex">
                 <Group
                     groupRef={verticalGroupRef}
@@ -782,14 +946,17 @@ export function SecureQAWorkstation() {
                     </Panel>
                 </Group>
             </div>
+            )}
 
-            {/* Mobile / Tablet Stacked Fallback */}
+            {/* Mobile / Tablet Stacked Fallback (Mode A only) */}
+            {windowMode === "overlay" && (
             <div className="flex flex-1 flex-col divide-y divide-[#E2E8F0] lg:hidden">
                 {sourceViewer}
                 {workspaceContent}
                 <MasterSummaryGrid rows={summaryGrid} auditLog={auditLog} />
                 {processGuardContent}
             </div>
+            )}
 
             <LockdownModal
                 open={lockdownOpen}

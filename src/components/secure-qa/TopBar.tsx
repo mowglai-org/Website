@@ -13,6 +13,7 @@ import {
     VolumeX,
 } from "lucide-react";
 import { KycSourceImage } from "@/lib/secure-qa/kycTypes";
+import { WindowMode } from "@/lib/secure-qa/tauriBridge";
 
 interface TopBarProps {
     records: readonly KycSourceImage[];
@@ -30,6 +31,8 @@ interface TopBarProps {
     onOpenVideoIngest: () => void;
     clientSyncState: "ACTIVE" | "MIRRORED" | "SYNCING";
     onToggleClientMirror: () => void;
+    windowMode: WindowMode;
+    onChangeWindowMode: (mode: WindowMode) => void;
 }
 
 export function TopBar({
@@ -48,6 +51,8 @@ export function TopBar({
     onOpenVideoIngest,
     clientSyncState,
     onToggleClientMirror,
+    windowMode,
+    onChangeWindowMode,
 }: TopBarProps) {
     const [popoverOpen, setPopoverOpen] = useState(false);
 
@@ -65,12 +70,12 @@ export function TopBar({
                 </span>
             </div>
 
-            {/* 2. Center: Active Record Dropdown */}
-            <div className="flex items-center">
+            {/* 2. Center: Active Record Dropdown + Window Mode Switcher */}
+            <div className="flex items-center gap-2">
                 <select
                     value={activeRecordId}
                     onChange={(e) => onSelectRecord(e.target.value)}
-                    className="h-7 max-w-[220px] rounded border border-slate-700 bg-slate-800/80 px-2.5 font-mono text-xs text-slate-100 outline-none focus:border-blue-500 sm:max-w-none"
+                    className="h-7 max-w-[180px] rounded border border-slate-700 bg-slate-800/80 px-2 font-mono text-xs text-slate-100 outline-none focus:border-blue-500 sm:max-w-none"
                 >
                     {records.map((r) => (
                         <option key={r.imageName} value={r.imageName}>
@@ -79,6 +84,32 @@ export function TopBar({
                         </option>
                     ))}
                 </select>
+
+                <div
+                    className="hidden items-center rounded border border-slate-700 bg-slate-900 p-0.5 text-[10px] md:inline-flex"
+                    title="Adaptive Co-Existence Window Mode"
+                >
+                    {(
+                        [
+                            { id: "overlay", label: "Full Overlay" },
+                            { id: "split", label: "Split-Screen Dock" },
+                            { id: "pill", label: "Floating Pill" },
+                        ] as Array<{ id: WindowMode; label: string }>
+                    ).map((m) => (
+                        <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => onChangeWindowMode(m.id)}
+                            className={`rounded-sm px-2 py-0.5 font-medium transition ${
+                                windowMode === m.id
+                                    ? "bg-[#059669] text-white"
+                                    : "text-slate-400 hover:text-slate-200"
+                            }`}
+                        >
+                            {m.label}
+                        </button>
+                    ))}
+                </div>
             </div>
 
             {/* 3. Right: Controls */}

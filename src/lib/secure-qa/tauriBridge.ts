@@ -1,6 +1,13 @@
 import { KycEntryValues } from "./kycTypes";
 import { DEMO_SUPERVISOR_PIN } from "./securityPolicy";
 
+export type WindowMode = "overlay" | "split" | "pill";
+
+export interface WindowModeAdaptedEvent {
+    mode: WindowMode;
+    reason: string;
+}
+
 export interface ExternalFieldMismatchEvent {
     fieldKey: string;
     fieldLabel: string;
@@ -175,6 +182,56 @@ export async function verifySupervisorPin(pin: string): Promise<boolean> {
         return await tauri.invoke<boolean>("verify_supervisor_pin", { pin });
     } catch {
         return false;
+    }
+}
+
+export async function setWindowMode(
+    mode: WindowMode,
+    targetWindowTitle = "BANKING INFORMATION"
+): Promise<ClientSyncResult> {
+    const tauri = getTauriInternals();
+    if (!tauri) {
+        const label =
+            mode === "overlay"
+                ? "Mode A: Full Overlay"
+                : mode === "split"
+                  ? "Mode B: Docked Split-Screen"
+                  : "Mode C: Floating Action Pill";
+        return { ok: true, native: false, message: `${label} (Web Demo)` };
+    }
+    try {
+        const message = await tauri.invoke<string>("set_window_mode", {
+            mode,
+            targetWindowTitle,
+        });
+        return { ok: true, native: true, message };
+    } catch (err) {
+        return {
+            ok: false,
+            native: true,
+            message: err instanceof Error ? err.message : String(err),
+        };
+    }
+}
+
+export async function detectWindowConflictAndAdapt(): Promise<ClientSyncResult> {
+    const tauri = getTauriInternals();
+    if (!tauri) {
+        return {
+            ok: true,
+            native: false,
+            message: "No conflict in browser preview",
+        };
+    }
+    try {
+        const message = await tauri.invoke<string>("detect_window_conflict_and_adapt");
+        return { ok: true, native: true, message };
+    } catch (err) {
+        return {
+            ok: false,
+            native: true,
+            message: err instanceof Error ? err.message : String(err),
+        };
     }
 }
 

@@ -49,6 +49,8 @@ pub struct SecurityState {
     pub kiosk_active: Arc<AtomicBool>,
     pub clipboard_guard_active: Arc<AtomicBool>,
     pub blacklist: Arc<Mutex<Vec<String>>>,
+    pub window_mode: Arc<Mutex<String>>,
+    pub zorder_watchdog_started: Arc<AtomicBool>,
 }
 
 impl SecurityState {
@@ -57,6 +59,7 @@ impl SecurityState {
             blacklist: Arc::new(Mutex::new(
                 DEFAULT_BLOCKED_PROCESSES.iter().map(|s| s.to_string()).collect(),
             )),
+            window_mode: Arc::new(Mutex::new("overlay".to_string())),
             ..Default::default()
         }
     }
@@ -515,6 +518,277 @@ pub fn report_external_field_edit(
         .map_err(|e| format!("Failed to emit external-field-mismatch: {e}"))
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowModeAdaptedPayload {
+    pub mode: String,
+    pub reason: String,
+}
+
+#[cfg(target_os = "windows")]
+fn get_work_area() -> (i32, i32, i32, i32) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut rect = RECT::default();
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut rect as *mut _ as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    let w = (rect.right - rect.left).max(1024);
+    let h = (rect.bottom - rect.top).max(700);
+    (rect.left, rect.top, w, h)
+}
+
+fn apply_pill_geometry(win: &tauri::WebviewWindow) {
+    let _ = win.set_decorations(false);
+    let _ = win.set_skip_taskbar(true);
+    let _ = win.set_always_on_top(true);
+    let _ = win.set_size(tauri::LogicalSize::new(340.0, 56.0));
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE,
+        };
+        let (x, y, w, _h) = get_work_area();
+        if let Ok(raw_hwnd) = win.hwnd() {
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(raw_hwnd.0 as _),
+                    HWND_TOPMOST,
+                    x + w - 360,
+                    y + 12,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+}
+
+/// 8. Three-Tier Adaptive Co-Existence Modes ("overlay" | "split" | "pill")
+#[tauri::command]
+pub fn set_window_mode(
+    window: tauri::WebviewWindow,
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, SecurityState>,
+    mode: String,
+    target_window_title: Option<String>,
+) -> Result<String, String> {
+    let normalized_mode = match mode.as_str() {
+        "overlay" | "split" | "pill" => mode.clone(),
+        _ => "overlay".to_string(),
+    };
+
+    if let Ok(mut guard) = state.window_mode.lock() {
+        *guard = normalized_mode.clone();
+    }
+
+    let target_title = target_window_title.unwrap_or_else(|| "BANKING INFORMATION".to_string());
+
+    if normalized_mode == "pill" {
+        apply_pill_geometry(&window);
+        return Ok("Switched to Mode C: Floating Action Pill Widget".to_string());
+    }
+
+    if normalized_mode == "split" {
+        let _ = window.set_decorations(true);
+        let _ = window.set_skip_taskbar(false);
+        let _ = window.set_always_on_top(false);
+
+        #[cfg(target_os = "windows")]
+        {
+            use windows::core::PCWSTR;
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                FindWindowW, SetWindowPos, HWND_NOTOPMOST, SWP_SHOWWINDOW,
+            };
+
+            let (wx, wy, ww, wh) = get_work_area();
+            let client_w = (ww as f64 * 0.55).round() as i32;
+            let qa_w = ww - client_w;
+
+            let wide_title: Vec<u16> = target_title
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe {
+                if let Ok(client_hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide_title.as_ptr())) {
+                    if !client_hwnd.0.is_null() {
+                        let _ = SetWindowPos(
+                            client_hwnd,
+                            HWND_NOTOPMOST,
+                            wx,
+                            wy,
+                            client_w,
+                            wh,
+                            SWP_SHOWWINDOW,
+                        );
+                    }
+                }
+                if let Ok(raw_hwnd) = window.hwnd() {
+                    let _ = SetWindowPos(
+                        HWND(raw_hwnd.0 as _),
+                        HWND_NOTOPMOST,
+                        wx + client_w,
+                        wy,
+                        qa_w,
+                        wh,
+                        SWP_SHOWWINDOW,
+                    );
+                }
+            }
+        }
+        return Ok(format!(
+            "Switched to Mode B: Docked Split-Screen (55% \"{target_title}\" / 45% SecureQA)"
+        ));
+    }
+
+    // Mode A: Full Overlay & TopMost
+    let _ = window.set_decorations(true);
+    let _ = window.set_skip_taskbar(false);
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_size(tauri::LogicalSize::new(1440.0, 900.0));
+    let _ = window.center();
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        if let Ok(raw_hwnd) = window.hwnd() {
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(raw_hwnd.0 as _),
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE,
+                );
+            }
+        }
+    }
+
+    // Start 300ms z-order conflict watchdog if not yet running
+    if !state.zorder_watchdog_started.swap(true, Ordering::SeqCst) {
+        let mode_arc = Arc::clone(&state.window_mode);
+        let app = app_handle.clone();
+        std::thread::spawn(move || {
+            let mut conflict_hits: u8 = 0;
+            let mut last_hit = std::time::Instant::now();
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                let is_overlay = mode_arc
+                    .lock()
+                    .map(|m| m.as_str() == "overlay")
+                    .unwrap_or(false);
+                if !is_overlay {
+                    conflict_hits = 0;
+                    continue;
+                }
+
+                #[cfg(target_os = "windows")]
+                if let Some(win) = app.get_webview_window("main") {
+                    use windows::Win32::Foundation::HWND;
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        GetForegroundWindow, GetTopWindow, SetWindowPos, HWND_TOPMOST,
+                        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                    };
+                    if let Ok(raw_hwnd) = win.hwnd() {
+                        let our_hwnd = HWND(raw_hwnd.0 as _);
+                        unsafe {
+                            let fg = GetForegroundWindow();
+                            let top = GetTopWindow(HWND(std::ptr::null_mut())).unwrap_or_default();
+                            if fg != our_hwnd && top != our_hwnd {
+                                // Re-assert HWND_TOPMOST; if reclaimed twice in 2s, adapt to Pill
+                                let _ = SetWindowPos(
+                                    our_hwnd,
+                                    HWND_TOPMOST,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                                );
+                                if last_hit.elapsed() <= Duration::from_secs(2) {
+                                    conflict_hits += 1;
+                                } else {
+                                    conflict_hits = 1;
+                                }
+                                last_hit = std::time::Instant::now();
+                                if conflict_hits >= 2 {
+                                    conflict_hits = 0;
+                                    if let Ok(mut guard) = mode_arc.lock() {
+                                        *guard = "pill".to_string();
+                                    }
+                                    apply_pill_geometry(&win);
+                                    let _ = app.emit(
+                                        "window-mode-adapted",
+                                        WindowModeAdaptedPayload {
+                                            mode: "pill".to_string(),
+                                            reason: "Client software enforces exclusive window lock — switched to Floating Auto-Fill & Screen Recording Pill.".to_string(),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    Ok("Switched to Mode A: Full Overlay & TopMost".to_string())
+}
+
+/// 9. Explicit Window Conflict Detection & Auto-Fallback Check
+#[tauri::command]
+pub fn detect_window_conflict_and_adapt(
+    window: tauri::WebviewWindow,
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, SecurityState>,
+) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetTopWindow};
+        if let Ok(raw_hwnd) = window.hwnd() {
+            let our_hwnd = HWND(raw_hwnd.0 as _);
+            unsafe {
+                let fg = GetForegroundWindow();
+                let top = GetTopWindow(HWND(std::ptr::null_mut())).unwrap_or_default();
+                if fg != our_hwnd && top != our_hwnd {
+                    if let Ok(mut guard) = state.window_mode.lock() {
+                        *guard = "pill".to_string();
+                    }
+                    apply_pill_geometry(&window);
+                    let reason = "Client software enforces exclusive window lock — switched to Floating Auto-Fill & Screen Recording Pill.".to_string();
+                    let _ = app_handle.emit(
+                        "window-mode-adapted",
+                        WindowModeAdaptedPayload {
+                            mode: "pill".to_string(),
+                            reason: reason.clone(),
+                        },
+                    );
+                    return Ok(reason);
+                }
+            }
+        }
+    }
+    let _ = (window, app_handle, state);
+    Ok("No z-order conflict detected — Overlay retains topmost focus.".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -539,6 +813,8 @@ pub fn run() {
             verify_supervisor_pin,
             sync_record_to_external_window,
             report_external_field_edit,
+            set_window_mode,
+            detect_window_conflict_and_adapt,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SecureQA Workstation");
