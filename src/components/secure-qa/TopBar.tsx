@@ -5,6 +5,8 @@ import {
     CheckCircle2,
     ChevronDown,
     EyeOff,
+    Film,
+    Link2,
     Shield,
     ShieldAlert,
     Volume2,
@@ -25,6 +27,9 @@ interface TopBarProps {
     onToggleSessionLock: () => void;
     onSimulateBlockedApp: () => void;
     lockdownOpen: boolean;
+    onOpenVideoIngest: () => void;
+    clientSyncState: "ACTIVE" | "MIRRORED" | "SYNCING";
+    onToggleClientMirror: () => void;
 }
 
 export function TopBar({
@@ -40,6 +45,9 @@ export function TopBar({
     onToggleSessionLock,
     onSimulateBlockedApp,
     lockdownOpen,
+    onOpenVideoIngest,
+    clientSyncState,
+    onToggleClientMirror,
 }: TopBarProps) {
     const [popoverOpen, setPopoverOpen] = useState(false);
 
@@ -73,8 +81,29 @@ export function TopBar({
                 </select>
             </div>
 
-            {/* 3. Right: 3 Clean Controls Only */}
-            <div className="flex items-center gap-2">
+            {/* 3. Right: Controls */}
+            <div className="flex items-center gap-1.5">
+                <button
+                    type="button"
+                    onClick={onOpenVideoIngest}
+                    className="inline-flex h-7 items-center gap-1.5 rounded border border-slate-700 bg-slate-800/70 px-2.5 text-[11px] font-medium text-slate-200 transition hover:bg-slate-800"
+                    title="Import Screen Recording (.mp4 / .webm / .mov)"
+                >
+                    <Film className="h-3.5 w-3.5 text-emerald-400" />
+                    <span className="hidden lg:inline">Import Screen Recording</span>
+                </button>
+
+                <button
+                    type="button"
+                    onClick={onToggleClientMirror}
+                    className="inline-flex h-7 items-center gap-1.5 rounded border border-emerald-700/60 bg-emerald-950/50 px-2.5 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-950"
+                    title="Toggle Client Software Mirror Feed"
+                >
+                    <Link2 className="h-3 w-3 text-emerald-400" />
+                    <span className="hidden xl:inline">Client Window Sync:</span>
+                    <strong className="font-mono">{clientSyncState}</strong>
+                </button>
+
                 <button
                     type="button"
                     onClick={onToggleMute}

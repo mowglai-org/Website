@@ -12,7 +12,9 @@ export type SecurityEventType =
     | "HARDWARE_INPUT_BLOCKED"
     | "SUPERVISOR_OVERRIDE"
     | "SUPERVISOR_PIN_REJECTED"
-    | "POLICY_CHANGED";
+    | "POLICY_CHANGED"
+    | "CLIENT_SYNC"
+    | "EXTERNAL_ENTRY_MISMATCH";
 
 export interface SecurityAuditEvent {
     readonly id: string;

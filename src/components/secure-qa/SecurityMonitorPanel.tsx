@@ -42,6 +42,8 @@ const EVENT_LABEL: Record<SecurityEventType, string> = {
     SUPERVISOR_OVERRIDE: "Supervisor override",
     SUPERVISOR_PIN_REJECTED: "PIN rejected",
     POLICY_CHANGED: "Policy changed",
+    CLIENT_SYNC: "Client app synced",
+    EXTERNAL_ENTRY_MISMATCH: "External mismatch",
 };
 
 function lastOf(log: readonly SecurityAuditEvent[], types: SecurityEventType[]) {

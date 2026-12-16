@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { EyeOff } from "lucide-react";
+import { AlertTriangle, EyeOff, Link2, ShieldAlert, X } from "lucide-react";
 import {
     Group,
     Panel,
@@ -23,13 +23,16 @@ import { KycEntryValues, KycFieldKey, KycSummaryRow } from "@/lib/secure-qa/kycT
 import { PROCESS_BLACKLIST } from "@/lib/secure-qa/securityPolicy";
 import {
     enforceClipboardGuard,
+    ExternalFieldMismatchEvent,
     isTauriRuntime,
     listenTauriEvent,
     ProcessBlockedEvent,
     setProcessBlacklist,
     setScreenCaptureProtection,
     startProcessWatchdog,
+    syncRecordToExternalWindow,
 } from "@/lib/secure-qa/tauriBridge";
+import { ExtractedKeyframe } from "@/utils/videoFrameExtractor";
 import { DataEntryForm } from "./DataEntryForm";
 import { LockdownModal } from "./LockdownModal";
 import { MasterSummaryGrid } from "./MasterSummaryGrid";
@@ -37,6 +40,7 @@ import { ScreenCaptureGuard } from "./ScreenCaptureGuard";
 import { SecurityMonitorPanel } from "./SecurityMonitorPanel";
 import { SourceDocumentViewer } from "./SourceDocumentViewer";
 import { TopBar } from "./TopBar";
+import { VideoIngestModal } from "./VideoIngestModal";
 
 export function SecureQAWorkstation() {
     // Active image in the encrypted KYC batch (keyed by image name).
@@ -78,6 +82,17 @@ export function SecureQAWorkstation() {
 
     const [autoTyping, setAutoTyping] = useState<boolean>(false);
     const autoTypeTimerRef = useRef<number | null>(null);
+
+    // Video ingestion & Client Software bidirectional sync state
+    const [videoIngestOpen, setVideoIngestOpen] = useState<boolean>(false);
+    const [clientMirrorOpen, setClientMirrorOpen] = useState<boolean>(true);
+    const [clientSyncState, setClientSyncState] = useState<"ACTIVE" | "MIRRORED" | "SYNCING">(
+        "ACTIVE"
+    );
+    const [syncedMirrorFeed, setSyncedMirrorFeed] = useState<string[]>([]);
+    const [externalMismatch, setExternalMismatch] = useState<ExternalFieldMismatchEvent | null>(
+        null
+    );
 
     // Resizable panel group refs (double-click any separator to reset)
     const verticalGroupRef = useGroupRef();
@@ -151,9 +166,110 @@ export function SecureQAWorkstation() {
         [logSecurityEvent, playDoubleWarning, stopAutoType]
     );
 
-    // Initialize Tauri Win32 hooks & process-blocked event listener on mount
+    const triggerExternalMismatch = useCallback(
+        (evt: ExternalFieldMismatchEvent) => {
+            playErrorBeep();
+            setExternalMismatch(evt);
+            logSecurityEvent({
+                type: "EXTERNAL_ENTRY_MISMATCH",
+                target: evt.fieldLabel,
+                detail: `Client app entered "${evt.enteredValue}" (expected "${evt.expectedValue}") — ${evt.ruleMessage}`,
+            });
+        },
+        [logSecurityEvent, playErrorBeep]
+    );
+
+    const handleSimulateExternalTypo = useCallback(() => {
+        const samples: Array<{ key: KycFieldKey; wrongValue: string }> = [
+            { key: "gender", wrongValue: "male" },
+            { key: "annualIncome", wrongValue: "607720.8" },
+            { key: "name", wrongValue: "Mr Reinkemeyer" },
+            { key: "landmark", wrongValue: "Not Available" },
+        ];
+        const pick = samples[Math.floor(Math.random() * samples.length)];
+        const def = KYC_FIELDS.find((f) => f.key === pick.key) ?? KYC_FIELDS[0];
+        const check = checkKycField(def.rule, pick.wrongValue, normalized[pick.key]);
+        triggerExternalMismatch({
+            fieldKey: def.key,
+            fieldLabel: def.label,
+            enteredValue: pick.wrongValue,
+            expectedValue: normalized[pick.key].expected,
+            ruleMessage: check.message ?? def.ruleHint,
+            timestamp: new Date().toLocaleTimeString("en-US", { hour12: true }),
+        });
+    }, [normalized, triggerExternalMismatch]);
+
+    const runAnimatedFrameFill = useCallback(
+        (frame: ExtractedKeyframe, onDone?: () => void) => {
+            stopAutoType();
+            setView("entry");
+            setActiveRecordId(frame.sourceImage.imageName);
+            setFormValues(emptyKycValues());
+            setEntryMode("assist");
+            setUsedAssistOnRecord(true);
+            setAutoTyping(true);
+            setClientSyncState("SYNCING");
+            setSyncedMirrorFeed([]);
+
+            let idx = 0;
+            const step = () => {
+                if (idx >= KYC_FIELDS.length) {
+                    setAutoTyping(false);
+                    autoTypeTimerRef.current = null;
+                    setClientSyncState("MIRRORED");
+                    void syncRecordToExternalWindow(
+                        frame.normalizedValues,
+                        "BANKING INFORMATION"
+                    ).then((res) => {
+                        logSecurityEvent({
+                            type: "CLIENT_SYNC",
+                            target: frame.sourceImage.imageName,
+                            detail: res.message,
+                        });
+                        showToast(res.message);
+                    });
+                    onDone?.();
+                    return;
+                }
+                const def = KYC_FIELDS[idx];
+                const val = frame.normalizedValues[def.key];
+                setFocusedField(def.key);
+                setFormValues((prev) => ({ ...prev, [def.key]: val }));
+                setSyncedMirrorFeed((prev) =>
+                    [`[SYNCED → Client App] ${def.label}: ${val}`, ...prev].slice(0, 8)
+                );
+                idx += 1;
+                autoTypeTimerRef.current = window.setTimeout(step, 60);
+            };
+
+            autoTypeTimerRef.current = window.setTimeout(step, 60);
+        },
+        [logSecurityEvent, showToast, stopAutoType]
+    );
+
+    const handleRunBatchAutoFill = useCallback(
+        (frames: ExtractedKeyframe[]) => {
+            if (frames.length === 0) return;
+            let cursor = 0;
+            const nextFrame = () => {
+                if (cursor >= frames.length) return;
+                const current = frames[cursor];
+                cursor += 1;
+                runAnimatedFrameFill(current, () => {
+                    if (cursor < frames.length) {
+                        autoTypeTimerRef.current = window.setTimeout(nextFrame, 350);
+                    }
+                });
+            };
+            nextFrame();
+        },
+        [runAnimatedFrameFill]
+    );
+
+    // Initialize Tauri Win32 hooks & process-blocked / external-mismatch listeners on mount
     useEffect(() => {
         let unlistenBlocked: (() => void) | null = null;
+        let unlistenMismatch: (() => void) | null = null;
 
         const initTauri = async () => {
             if (isTauriRuntime()) {
@@ -175,6 +291,13 @@ export function SecureQAWorkstation() {
                         );
                     }
                 );
+
+                unlistenMismatch = await listenTauriEvent<ExternalFieldMismatchEvent>(
+                    "external-field-mismatch",
+                    (payload) => {
+                        triggerExternalMismatch(payload);
+                    }
+                );
             }
         };
 
@@ -182,8 +305,9 @@ export function SecureQAWorkstation() {
 
         return () => {
             if (unlistenBlocked) unlistenBlocked();
+            if (unlistenMismatch) unlistenMismatch();
         };
-    }, [triggerBlockedAppIntervention]);
+    }, [triggerBlockedAppIntervention, triggerExternalMismatch]);
 
     const handleToggleScreenBlackout = useCallback(async () => {
         const next = !screenBlackout;
@@ -499,7 +623,65 @@ export function SecureQAWorkstation() {
                     triggerBlockedAppIntervention("SnippingTool.exe", "Process Terminated")
                 }
                 lockdownOpen={lockdownOpen}
+                onOpenVideoIngest={() => setVideoIngestOpen(true)}
+                clientSyncState={clientSyncState}
+                onToggleClientMirror={() => setClientMirrorOpen((v) => !v)}
             />
+
+            {/* External Entry Mismatch Detected Banner (Client Software -> SecureQA Beep Guard) */}
+            {externalMismatch && (
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-red-300 bg-red-600 px-4 py-2 text-xs text-white">
+                    <div className="flex items-center gap-2">
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                        <span className="font-bold uppercase tracking-wide">
+                            EXTERNAL ENTRY MISMATCH DETECTED
+                        </span>
+                        <span className="font-mono">
+                            Field: <strong>{externalMismatch.fieldLabel}</strong> • Client entered{" "}
+                            <code className="rounded bg-red-800 px-1.5 py-0.5">
+                                {externalMismatch.enteredValue}
+                            </code>{" "}
+                            • Expected{" "}
+                            <code className="rounded bg-emerald-700 px-1.5 py-0.5">
+                                {externalMismatch.expectedValue}
+                            </code>{" "}
+                            ({externalMismatch.ruleMessage})
+                        </span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setExternalMismatch(null)}
+                        className="rounded p-0.5 hover:bg-red-700"
+                        aria-label="Dismiss mismatch alert"
+                    >
+                        <X className="h-3.5 w-3.5" />
+                    </button>
+                </div>
+            )}
+
+            {/* Client Software Mirror Feed Strip */}
+            {clientMirrorOpen && (
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-1.5 text-[11px]">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <span className="inline-flex shrink-0 items-center gap-1.5 font-semibold text-slate-700">
+                            <Link2 className="h-3.5 w-3.5 text-[#059669]" />
+                            Client Software Mirror Feed ({nativeRuntime ? "Tauri Win32" : "Web Demo"}):
+                        </span>
+                        <span className="truncate font-mono text-slate-600">
+                            {syncedMirrorFeed[0] ||
+                                'Connected to "BANKING INFORMATION" — ready for outbound sync & inbound beep guard'}
+                        </span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={handleSimulateExternalTypo}
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-red-300 bg-red-50 px-2.5 py-0.5 text-[11px] font-medium text-red-700 transition hover:bg-red-100"
+                    >
+                        <ShieldAlert className="h-3 w-3" />
+                        Simulate External Typo in Client App
+                    </button>
+                </div>
+            )}
 
             {/* Clean Privacy / Clipboard Toast */}
             {toastMsg && (
@@ -641,6 +823,13 @@ export function SecureQAWorkstation() {
                 cooldownRemaining={captureGuard.cooldownRemaining}
                 windowFocused={captureGuard.windowFocused}
                 onDismiss={captureGuard.dismissMask}
+            />
+
+            <VideoIngestModal
+                open={videoIngestOpen}
+                onClose={() => setVideoIngestOpen(false)}
+                onAutoFillFrame={(frame) => runAnimatedFrameFill(frame)}
+                onRunBatchAutoFill={handleRunBatchAutoFill}
             />
         </div>
     );

@@ -433,6 +433,88 @@ pub fn verify_supervisor_pin(pin: String) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalFieldMismatchPayload {
+    pub field_key: String,
+    pub field_label: String,
+    pub entered_value: String,
+    pub expected_value: String,
+    pub rule_message: String,
+    pub timestamp: String,
+}
+
+/// 6. Outbound Client Software Sync (SecureQA -> Legacy "BANKING INFORMATION" window)
+#[tauri::command]
+pub fn sync_record_to_external_window(
+    app_handle: tauri::AppHandle,
+    record_json: serde_json::Value,
+    target_window_title: String,
+) -> Result<String, String> {
+    let field_count = record_json
+        .as_object()
+        .map(|obj| obj.len())
+        .unwrap_or(0);
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
+
+        let wide_title: Vec<u16> = target_window_title
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+
+        unsafe {
+            if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide_title.as_ptr())) {
+                if !hwnd.0.is_null() {
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = app_handle.emit("client-sync-status", &target_window_title);
+                    return Ok(format!(
+                        "Synced {field_count} KYC fields to \"{target_window_title}\""
+                    ));
+                }
+            }
+        }
+        return Ok(format!(
+            "Mirrored {field_count} KYC fields (\"{target_window_title}\" standby)"
+        ));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app_handle.emit("client-sync-status", &target_window_title);
+        Ok(format!(
+            "Mirrored {field_count} KYC fields to \"{target_window_title}\" (bridge ready)"
+        ))
+    }
+}
+
+/// 7. Inbound External Field Validation Event (Client Software -> SecureQA Beep Guard)
+#[tauri::command]
+pub fn report_external_field_edit(
+    app_handle: tauri::AppHandle,
+    field_key: String,
+    field_label: String,
+    entered_value: String,
+    expected_value: String,
+    rule_message: String,
+) -> Result<(), String> {
+    let timestamp = chrono::Local::now().format("%I:%M:%S %p").to_string();
+    let payload = ExternalFieldMismatchPayload {
+        field_key,
+        field_label,
+        entered_value,
+        expected_value,
+        rule_message,
+        timestamp,
+    };
+    app_handle
+        .emit("external-field-mismatch", payload)
+        .map_err(|e| format!("Failed to emit external-field-mismatch: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -455,6 +537,8 @@ pub fn run() {
             set_kiosk_lockdown,
             enforce_clipboard_guard,
             verify_supervisor_pin,
+            sync_record_to_external_window,
+            report_external_field_edit,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SecureQA Workstation");

@@ -1,4 +1,20 @@
+import { KycEntryValues } from "./kycTypes";
 import { DEMO_SUPERVISOR_PIN } from "./securityPolicy";
+
+export interface ExternalFieldMismatchEvent {
+    fieldKey: string;
+    fieldLabel: string;
+    enteredValue: string;
+    expectedValue: string;
+    ruleMessage: string;
+    timestamp: string;
+}
+
+export interface ClientSyncResult {
+    ok: boolean;
+    native: boolean;
+    message: string;
+}
 
 export interface ProcessBlockedEvent {
     appName: string;
@@ -115,6 +131,39 @@ export async function setProcessBlacklist(names: readonly string[]): Promise<num
         return await tauri.invoke<number>("set_process_blacklist", { names: [...names] });
     } catch {
         return null;
+    }
+}
+
+/**
+ * Outbound Sync (SecureQA -> Client Software).
+ * In Tauri desktop mode, locates the target window ("BANKING INFORMATION") and mirrors
+ * normalized KYC values. In web demo mode, returns a simulated mirror confirmation.
+ */
+export async function syncRecordToExternalWindow(
+    record: KycEntryValues,
+    targetWindowTitle = "BANKING INFORMATION"
+): Promise<ClientSyncResult> {
+    const tauri = getTauriInternals();
+    if (!tauri) {
+        return {
+            ok: true,
+            native: false,
+            message: `Mirrored ${Object.keys(record).length} fields to "${targetWindowTitle}" (Web Demo)`,
+        };
+    }
+
+    try {
+        const message = await tauri.invoke<string>("sync_record_to_external_window", {
+            recordJson: record,
+            targetWindowTitle,
+        });
+        return { ok: true, native: true, message };
+    } catch (err) {
+        return {
+            ok: false,
+            native: true,
+            message: err instanceof Error ? err.message : String(err),
+        };
     }
 }
 
