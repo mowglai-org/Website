@@ -41,6 +41,7 @@ export function FloatingActionPill({
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const [pickerOpen, setPickerOpen] = useState(false);
     const [frames, setFrames] = useState<ExtractedKeyframe[]>([]);
+    const [nextQueueIdx, setNextQueueIdx] = useState<number>(0);
     const [extracting, setExtracting] = useState(false);
     const [offset, setOffset] = useState({ x: 0, y: 0 });
     const dragStartRef = useRef<{ mx: number; my: number; ox: number; oy: number } | null>(null);
@@ -84,7 +85,7 @@ export function FloatingActionPill({
     return (
         <div
             style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
-            className="fixed right-5 top-16 z-50 flex flex-col items-end gap-2 select-none"
+            className="fixed bottom-5 right-5 z-50 flex flex-col-reverse items-end gap-2 select-none"
         >
             {/* Compact 56px Floating Action Pill */}
             <div
@@ -236,37 +237,55 @@ export function FloatingActionPill({
                     </div>
 
                     {frames.length > 0 && (
-                        <div className="mt-2.5 max-h-48 space-y-1.5 overflow-y-auto">
-                            {frames.map((frame) => (
-                                <button
-                                    key={frame.id}
-                                    type="button"
-                                    onClick={() => {
-                                        onAutoFillClientForm(frame);
-                                        setPickerOpen(false);
-                                    }}
-                                    className="flex w-full items-center gap-2.5 rounded border border-slate-200 p-1.5 text-left transition hover:border-[#059669] hover:bg-emerald-50/40"
-                                >
-                                    {frame.dataUrl && (
-                                        <img
-                                            src={frame.dataUrl}
-                                            alt={frame.timestampLabel}
-                                            className="h-10 w-16 shrink-0 rounded object-cover"
-                                        />
-                                    )}
-                                    <div className="min-w-0 flex-1">
-                                        <p className="truncate font-mono text-[11px] font-semibold text-slate-800">
-                                            {frame.timestampLabel} • #{frame.normalizedValues.recordNo}
-                                        </p>
-                                        <p className="truncate text-[10px] text-slate-500">
-                                            {frame.normalizedValues.name}
-                                        </p>
-                                    </div>
-                                    <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-[#059669]">
-                                        Fill
-                                    </span>
-                                </button>
-                            ))}
+                        <div className="mt-2.5 space-y-2">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const target = frames[nextQueueIdx % frames.length];
+                                    onAutoFillClientForm(target);
+                                    setNextQueueIdx((i) => (i + 1) % frames.length);
+                                    setPickerOpen(false);
+                                }}
+                                className="flex w-full items-center justify-center gap-1.5 rounded bg-[#059669] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-600"
+                            >
+                                <Zap className="h-3.5 w-3.5" />
+                                Auto-Fill Next Record (#
+                                {frames[nextQueueIdx % frames.length]?.recordNo})
+                            </button>
+
+                            <div className="max-h-44 space-y-1.5 overflow-y-auto">
+                                {frames.map((frame, idx) => (
+                                    <button
+                                        key={frame.id}
+                                        type="button"
+                                        onClick={() => {
+                                            onAutoFillClientForm(frame);
+                                            setNextQueueIdx((idx + 1) % frames.length);
+                                            setPickerOpen(false);
+                                        }}
+                                        className="flex w-full items-center gap-2.5 rounded border border-slate-200 p-1.5 text-left transition hover:border-[#059669] hover:bg-emerald-50/40"
+                                    >
+                                        {frame.dataUrl && (
+                                            <img
+                                                src={frame.dataUrl}
+                                                alt={frame.timestampLabel}
+                                                className="h-10 w-16 shrink-0 rounded object-cover"
+                                            />
+                                        )}
+                                        <div className="min-w-0 flex-1">
+                                            <p className="truncate font-mono text-[11px] font-semibold text-slate-800">
+                                                {frame.timestampLabel} • #{frame.recordNo}
+                                            </p>
+                                            <p className="truncate text-[10px] text-slate-500">
+                                                {frame.normalizedValues.name}
+                                            </p>
+                                        </div>
+                                        <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-[#059669]">
+                                            Fill
+                                        </span>
+                                    </button>
+                                ))}
+                            </div>
                         </div>
                     )}
                 </div>

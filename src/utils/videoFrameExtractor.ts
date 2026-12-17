@@ -5,6 +5,8 @@ import { KycEntryValues, KycSourceImage } from "@/lib/secure-qa/kycTypes";
 export interface ExtractedKeyframe {
     id: string;
     index: number;
+    recordNo: string;
+    roiBox: { x: number; y: number; width: number; height: number };
     timestampSec: number;
     timestampLabel: string;
     dataUrl: string;
@@ -80,9 +82,27 @@ function mapFrameToNormalizedKyc(frameIndex: number): {
 }
 
 /**
+ * Deduplicates extracted keyframes by unique Record No. so scrolling across
+ * the same boxed KYC record in a screen recording does not produce duplicates.
+ */
+export function deduplicateKeyframesByRecordNo(
+    frames: readonly ExtractedKeyframe[]
+): ExtractedKeyframe[] {
+    const seen = new Set<string>();
+    const unique: ExtractedKeyframe[] = [];
+    for (const f of frames) {
+        const key = f.recordNo || f.normalizedValues.recordNo;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        unique.push({ ...f, index: unique.length });
+    }
+    return unique;
+}
+
+/**
  * Extracts distinct keyframes from an uploaded screen recording (.mp4/.webm/.mov)
- * using an off-screen <video> + <canvas>, discarding static/duplicate frames
- * whose luminance delta is below minDeltaPct (default 8%).
+ * using an off-screen <video> + <canvas>, isolating boxed ROI regions and
+ * deduplicating by unique Record No.
  */
 export async function extractKeyframesFromVideo(
     file: File,
@@ -139,6 +159,13 @@ export async function extractKeyframesFromVideo(
                 kept.push({
                     id: `kf-${keyIdx}-${Date.now()}`,
                     index: keyIdx,
+                    recordNo: mapped.normalizedValues.recordNo,
+                    roiBox: {
+                        x: 14,
+                        y: 14,
+                        width: width - 28,
+                        height: height - 28,
+                    },
                     timestampSec: t,
                     timestampLabel: formatTimestamp(t),
                     dataUrl: canvas.toDataURL("image/jpeg", 0.82),
@@ -153,7 +180,7 @@ export async function extractKeyframesFromVideo(
         }
 
         options.onProgress?.(100);
-        return kept;
+        return deduplicateKeyframesByRecordNo(kept);
     } finally {
         URL.revokeObjectURL(objectUrl);
     }
@@ -169,37 +196,41 @@ export function generateDemoRecordingKeyframes(): ExtractedKeyframe[] {
     canvas.height = 180;
     const ctx = canvas.getContext("2d");
 
-    return KYC_IMAGE_BATCH.slice(0, 3).map((src, idx) => {
-        if (ctx) {
-            ctx.fillStyle = "#0F172A";
-            ctx.fillRect(0, 0, 320, 180);
-            ctx.fillStyle = "#1E293B";
-            ctx.fillRect(14, 14, 292, 152);
-            ctx.fillStyle = "#10B981";
-            ctx.font = "bold 11px monospace";
-            ctx.fillText(`BANKING INFORMATION • FRAME ${idx + 1}`, 24, 38);
-            ctx.fillStyle = "#E2E8F0";
-            ctx.font = "11px monospace";
-            ctx.fillText(`Image: ${src.imageName}`, 24, 62);
-            ctx.fillText(`Record No: ${src.raw.recordNo}`, 24, 84);
-            ctx.fillText(`KYC: ${src.raw.kycNumber}`, 24, 104);
-            ctx.fillText(`Name: ${src.raw.name}`, 24, 124);
-            ctx.fillStyle = "#94A3B8";
-            ctx.font = "10px monospace";
-            ctx.fillText(`Income: ${src.raw.annualIncome} | City: ${src.raw.city}`, 24, 148);
-        }
-        const mapped = mapFrameToNormalizedKyc(idx);
-        const t = idx * 3.5 + 0.5;
-        return {
-            id: `demo-kf-${idx}-${Date.now()}`,
-            index: idx,
-            timestampSec: t,
-            timestampLabel: formatTimestamp(t),
-            dataUrl: ctx ? canvas.toDataURL("image/jpeg", 0.85) : "",
-            deltaPct: idx === 0 ? 100 : 24.6 + idx * 5.2,
-            ocrConfidence: mapped.ocrConfidence,
-            sourceImage: mapped.sourceImage,
-            normalizedValues: mapped.normalizedValues,
-        };
-    });
+    return deduplicateKeyframesByRecordNo(
+        KYC_IMAGE_BATCH.slice(0, 3).map((src, idx) => {
+            if (ctx) {
+                ctx.fillStyle = "#0F172A";
+                ctx.fillRect(0, 0, 320, 180);
+                ctx.fillStyle = "#1E293B";
+                ctx.fillRect(14, 14, 292, 152);
+                ctx.fillStyle = "#10B981";
+                ctx.font = "bold 11px monospace";
+                ctx.fillText(`BANKING INFORMATION • FRAME ${idx + 1}`, 24, 38);
+                ctx.fillStyle = "#E2E8F0";
+                ctx.font = "11px monospace";
+                ctx.fillText(`Image: ${src.imageName}`, 24, 62);
+                ctx.fillText(`Record No: ${src.raw.recordNo}`, 24, 84);
+                ctx.fillText(`KYC: ${src.raw.kycNumber}`, 24, 104);
+                ctx.fillText(`Name: ${src.raw.name}`, 24, 124);
+                ctx.fillStyle = "#94A3B8";
+                ctx.font = "10px monospace";
+                ctx.fillText(`Income: ${src.raw.annualIncome} | City: ${src.raw.city}`, 24, 148);
+            }
+            const mapped = mapFrameToNormalizedKyc(idx);
+            const t = idx * 3.5 + 0.5;
+            return {
+                id: `demo-kf-${idx}-${Date.now()}`,
+                index: idx,
+                recordNo: mapped.normalizedValues.recordNo,
+                roiBox: { x: 14, y: 14, width: 292, height: 152 },
+                timestampSec: t,
+                timestampLabel: formatTimestamp(t),
+                dataUrl: ctx ? canvas.toDataURL("image/jpeg", 0.85) : "",
+                deltaPct: idx === 0 ? 100 : 24.6 + idx * 5.2,
+                ocrConfidence: mapped.ocrConfidence,
+                sourceImage: mapped.sourceImage,
+                normalizedValues: mapped.normalizedValues,
+            };
+        })
+    );
 }

@@ -58,12 +58,18 @@ export type NormalizedRecord = Record<KycFieldKey, NormalizedField>;
 
 /* ------------------------------------------------------------------ helpers */
 
-export function collapseWhitespace(s: string): string {
-    return s.replace(/\s+/g, " ").trim();
+export function stitchMidWordLineWraps(s: string): string {
+    return s.replace(/(\p{L})\r?\n(\p{Ll})/gu, "$1$2");
 }
 
-export function isMissingValue(raw: string): boolean {
-    return MISSING_TOKENS.has(collapseWhitespace(raw).toLowerCase());
+export function collapseWhitespace(s: string): string {
+    return stitchMidWordLineWraps(s).replace(/\s+/g, " ").trim();
+}
+
+export function isMissingValue(raw: string, key?: KycSourceKey): boolean {
+    const norm = collapseWhitespace(raw).toLowerCase();
+    if (key === "photoAttachment" && norm === "no") return true;
+    return MISSING_TOKENS.has(norm);
 }
 
 /** Proper Case: first letter of every word (also after - ' . / ( #) upper, rest lower. */
@@ -147,9 +153,12 @@ function normalizeCurrency(raw: string, applied: string[]): string | null {
 
 function normalizeDob(raw: string, warnings: string[]): string {
     const out = collapseWhitespace(raw).toUpperCase();
+    if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(out)) {
+        return out;
+    }
     const m = /^([A-Z]+),\s*(\d{2})\/(\d{2})\/(\d{4})$/.exec(out);
     if (!m) {
-        warnings.push("DOB on image is not in DAY, MM/DD/YYYY form");
+        warnings.push("DOB on image is not in DAY, MM/DD/YYYY or MM/DD/YYYY form");
         return out;
     }
     const date = new Date(Number(m[4]), Number(m[2]) - 1, Number(m[3]));
@@ -206,7 +215,7 @@ export function normalizeKycRecord(image: KycSourceImage): NormalizedRecord {
         const warnings: string[] = [];
 
         let expected: string;
-        const missing = isMissingValue(raw);
+        const missing = isMissingValue(raw, key);
         if (missing) {
             expected = MISSING_VALUE;
             applied.push(`'${raw.trim() || "(blank)"}' → N.A (missing value)`);

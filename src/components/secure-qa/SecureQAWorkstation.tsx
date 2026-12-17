@@ -37,6 +37,7 @@ import {
     setWindowMode,
     startProcessWatchdog,
     syncRecordToExternalWindow,
+    triggerWinformsSaveAndDismissModal,
     WindowMode,
     WindowModeAdaptedEvent,
 } from "@/lib/secure-qa/tauriBridge";
@@ -111,6 +112,7 @@ export function SecureQAWorkstation() {
     } | null>(null);
     const [clientActiveField, setClientActiveField] = useState<KycFieldKey | null>(null);
     const [clientInvalidField, setClientInvalidField] = useState<KycFieldKey | null>(null);
+    const [clientSaveModalOpen, setClientSaveModalOpen] = useState<boolean>(false);
 
     // Resizable panel group refs (double-click any separator to reset)
     const verticalGroupRef = useGroupRef();
@@ -267,6 +269,25 @@ export function SecureQAWorkstation() {
         },
         [logSecurityEvent, showToast, stopAutoType]
     );
+
+    const handleClientWindowSave = useCallback(() => {
+        setClientSaveModalOpen(true);
+        window.setTimeout(() => {
+            void triggerWinformsSaveAndDismissModal("BANKING INFORMATION").then((res) => {
+                setClientSaveModalOpen(false);
+                setClientValues(emptyKycValues());
+                setFormValues(emptyKycValues());
+                setClientInvalidField(null);
+                setExternalMismatch(null);
+                logSecurityEvent({
+                    type: "CLIENT_SYNC",
+                    target: activeImage.imageName,
+                    detail: res.message,
+                });
+                showToast(res.message);
+            });
+        }, 900);
+    }, [activeImage.imageName, logSecurityEvent, showToast]);
 
     const handleChangeWindowMode = useCallback(
         async (mode: WindowMode) => {
@@ -819,6 +840,9 @@ export function SecureQAWorkstation() {
                         activeFieldKey={clientActiveField}
                         invalidFieldKey={clientInvalidField}
                         onFieldEdit={handleClientWindowFieldEdit}
+                        onSaveRecord={handleClientWindowSave}
+                        saveModalOpen={clientSaveModalOpen}
+                        onDismissSaveModal={() => setClientSaveModalOpen(false)}
                     />
                     <FloatingActionPill
                         activeImageName={activeImage.imageName}

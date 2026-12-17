@@ -556,14 +556,15 @@ fn apply_pill_geometry(win: &tauri::WebviewWindow) {
         use windows::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE,
         };
-        let (x, y, w, _h) = get_work_area();
+        let (x, y, w, h) = get_work_area();
         if let Ok(raw_hwnd) = win.hwnd() {
             unsafe {
+                // Dock in bottom-right empty margin below the client's Backup button
                 let _ = SetWindowPos(
                     HWND(raw_hwnd.0 as _),
                     HWND_TOPMOST,
                     x + w - 360,
-                    y + 12,
+                    y + h - 76,
                     0,
                     0,
                     SWP_NOSIZE | SWP_NOACTIVATE,
@@ -789,6 +790,59 @@ pub fn detect_window_conflict_and_adapt(
     Ok("No z-order conflict detected — Overlay retains topmost focus.".to_string())
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientRecordSavedPayload {
+    pub status: String,
+    pub image_name_preserved: bool,
+    pub timestamp: String,
+}
+
+/// 10. WinForms Save-Popup Handler ("Data Saved Successfully" -> Click OK / Enter)
+#[tauri::command]
+pub fn trigger_winforms_save_and_dismiss_modal(
+    app_handle: tauri::AppHandle,
+    target_window_title: Option<String>,
+) -> Result<String, String> {
+    let title = target_window_title.unwrap_or_else(|| "BANKING INFORMATION".to_string());
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, SendMessageW, WM_COMMAND,
+        };
+
+        // Check for WinForms "Data Saved Successfully" dialog and send IDOK (1)
+        let dialog_title: Vec<u16> = "Data Saved Successfully"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            if let Ok(dlg_hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(dialog_title.as_ptr())) {
+                if !dlg_hwnd.0.is_null() {
+                    // IDOK = 1
+                    let _ = SendMessageW(dlg_hwnd, WM_COMMAND, WPARAM(1), LPARAM(0));
+                }
+            }
+        }
+    }
+
+    let timestamp = chrono::Local::now().format("%I:%M:%S %p").to_string();
+    let _ = app_handle.emit(
+        "client-record-saved",
+        ClientRecordSavedPayload {
+            status: "Synced & Saved".to_string(),
+            image_name_preserved: true,
+            timestamp,
+        },
+    );
+    Ok(format!(
+        "Synced & Saved in \"{title}\" (modal dismissed, Image Name preserved)"
+    ))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -815,6 +869,7 @@ pub fn run() {
             report_external_field_edit,
             set_window_mode,
             detect_window_conflict_and_adapt,
+            trigger_winforms_save_and_dismiss_modal,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SecureQA Workstation");

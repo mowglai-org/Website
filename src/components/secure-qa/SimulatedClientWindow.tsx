@@ -10,6 +10,9 @@ interface SimulatedClientWindowProps {
     activeFieldKey: KycFieldKey | null;
     invalidFieldKey: KycFieldKey | null;
     onFieldEdit: (key: KycFieldKey, nextVal: string) => void;
+    onSaveRecord?: () => void;
+    saveModalOpen?: boolean;
+    onDismissSaveModal?: () => void;
     compact?: boolean;
 }
 
@@ -19,6 +22,9 @@ export function SimulatedClientWindow({
     activeFieldKey,
     invalidFieldKey,
     onFieldEdit,
+    onSaveRecord,
+    saveModalOpen = false,
+    onDismissSaveModal,
     compact = false,
 }: SimulatedClientWindowProps) {
     const col1 = KYC_FIELDS.filter((f) => f.column === 1);
@@ -92,7 +98,50 @@ export function SimulatedClientWindow({
                         </div>
                     ))}
                 </div>
+
+                {/* Classic WinForms Action Bar (Save / Backup — leaving empty bottom-right margin for Pill) */}
+                {onSaveRecord && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded border border-blue-200 bg-white px-3 py-2">
+                        <div className="flex items-center gap-2 text-[11px] font-medium text-slate-600">
+                            <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-blue-900">
+                                ENTRY
+                            </span>
+                            <span className="rounded px-2 py-0.5 text-slate-500">SUMMARY</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={onSaveRecord}
+                                className="rounded bg-[#1D4ED8] px-3 py-1 text-xs font-semibold text-white hover:bg-blue-800"
+                            >
+                                Save
+                            </button>
+                            <span className="rounded border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600">
+                                Backup
+                            </span>
+                        </div>
+                    </div>
+                )}
             </div>
+
+            {/* WinForms "Data Saved Successfully" Modal */}
+            {saveModalOpen && (
+                <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/40 p-4">
+                    <div className="w-72 rounded border border-slate-300 bg-white p-4 shadow-xl">
+                        <p className="text-xs font-bold text-slate-900">Banking Information</p>
+                        <p className="mt-2 text-xs text-slate-700">Data Saved Successfully</p>
+                        <div className="mt-4 flex justify-end">
+                            <button
+                                type="button"
+                                onClick={onDismissSaveModal}
+                                className="rounded bg-[#1D4ED8] px-4 py-1 text-xs font-semibold text-white hover:bg-blue-800"
+                            >
+                                OK
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

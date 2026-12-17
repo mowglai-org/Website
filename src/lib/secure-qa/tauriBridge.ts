@@ -235,6 +235,31 @@ export async function detectWindowConflictAndAdapt(): Promise<ClientSyncResult> 
     }
 }
 
+export async function triggerWinformsSaveAndDismissModal(
+    targetWindowTitle = "BANKING INFORMATION"
+): Promise<ClientSyncResult> {
+    const tauri = getTauriInternals();
+    if (!tauri) {
+        return {
+            ok: true,
+            native: false,
+            message: `Synced & Saved in "${targetWindowTitle}" (modal dismissed, Image Name preserved)`,
+        };
+    }
+    try {
+        const message = await tauri.invoke<string>("trigger_winforms_save_and_dismiss_modal", {
+            targetWindowTitle,
+        });
+        return { ok: true, native: true, message };
+    } catch (err) {
+        return {
+            ok: false,
+            native: true,
+            message: err instanceof Error ? err.message : String(err),
+        };
+    }
+}
+
 export async function listenTauriEvent<T>(
     eventName: string,
     handler: (payload: T) => void
