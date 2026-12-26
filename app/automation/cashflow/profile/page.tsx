@@ -10,18 +10,31 @@ import {
     CheckCircle2,
     Clock,
     CreditCard,
+    History,
     Lock,
+    PauseCircle,
+    PlayCircle,
+    PlusCircle,
     TrendingDown,
+    UserCheck,
     Wallet,
 } from "lucide-react";
 import { CashflowShell } from "@/components/cashflow/CashflowShell";
 import { COPY } from "@/lib/cashflow/i18n";
 import {
+    InterestModel,
+    RepaymentFrequency,
+    computeInstallmentCountFromDays,
     computeLoanBalanceStatus,
     formatInrFromPaise,
     previewPaymentImpact,
 } from "@/lib/cashflow/math";
-import { recordCashCollection } from "@/lib/cashflow/store";
+import {
+    createLoanAndDisburse,
+    pauseOrStopCustomerAccount,
+    recordCashCollection,
+    rejoinCustomerAccount,
+} from "@/lib/cashflow/store";
 import { useCashflowApp } from "@/lib/cashflow/useCashflowApp";
 
 function CustomerProfileContent() {
@@ -30,6 +43,12 @@ function CustomerProfileContent() {
     const [payAmount, setPayAmount] = useState("");
     const [payNote, setPayNote] = useState("");
     const [savedMsg, setSavedMsg] = useState<string | null>(null);
+    const [rejoinOpen, setRejoinOpen] = useState(false);
+    const [newPrincipal, setNewPrincipal] = useState("");
+    const [newDays, setNewDays] = useState("");
+    const [newReturnInr, setNewReturnInr] = useState("");
+    const [newEveryDays, setNewEveryDays] = useState("1");
+    const [rejoinError, setRejoinError] = useState<string | null>(null);
 
     const t = COPY[session.lang];
     const isDark = session.theme === "dark";
@@ -239,20 +258,216 @@ function CustomerProfileContent() {
                     </div>
                 </div>
 
-                <span
-                    className={`rounded-full px-3 py-1 text-xs font-medium ${
-                        customer.clientStatus === "OVERDUE"
-                            ? isDark
-                                ? "bg-[#f28b82]/15 text-[#f28b82]"
-                                : "bg-[#fce8e6] text-[#c5221f]"
-                            : isDark
-                              ? "bg-[#81c995]/15 text-[#81c995]"
-                              : "bg-[#e6f4ea] text-[#137333]"
+                <div className="flex flex-wrap items-center gap-2">
+                    <span
+                        className={`rounded-full px-3 py-1 text-xs font-medium ${
+                            customer.clientStatus === "OVERDUE"
+                                ? isDark
+                                    ? "bg-[#f28b82]/15 text-[#f28b82]"
+                                    : "bg-[#fce8e6] text-[#c5221f]"
+                                : customer.clientStatus === "PAUSED"
+                                  ? isDark
+                                      ? "bg-[#fdd663]/15 text-[#fdd663]"
+                                      : "bg-[#fef7e0] text-[#b06000]"
+                                  : isDark
+                                    ? "bg-[#81c995]/15 text-[#81c995]"
+                                    : "bg-[#e6f4ea] text-[#137333]"
+                        }`}
+                    >
+                        {customer.clientStatus === "PAUSED"
+                            ? t.pausedStoppedBadge
+                            : customer.clientStatus}
+                    </span>
+
+                    {customer.clientStatus !== "PAUSED" && customer.clientStatus !== "SUPERSEDED" && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                const next = pauseOrStopCustomerAccount(state, {
+                                    customerId: customer.customerId,
+                                    actorName: session.userName || "Admin",
+                                });
+                                setState(next);
+                                setSavedMsg("Account Paused / Stopped (History Saved)");
+                                setTimeout(() => setSavedMsg(null), 3500);
+                            }}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                                isDark
+                                    ? "border-[#fdd663]/40 text-[#fdd663] hover:bg-[#fdd663]/10"
+                                    : "border-[#f9ab00] text-[#b06000] hover:bg-[#fef7e0]"
+                            }`}
+                        >
+                            <PauseCircle className="h-3.5 w-3.5" />
+                            {t.pauseStopAccount}
+                        </button>
+                    )}
+
+                    {(customer.clientStatus === "PAUSED" ||
+                        customer.clientStatus === "SETTLED" ||
+                        !primaryLoan ||
+                        primaryLoan.status === "CLOSED") &&
+                        customer.clientStatus !== "SUPERSEDED" && (
+                            <button
+                                type="button"
+                                onClick={() => setRejoinOpen((v) => !v)}
+                                className="inline-flex items-center gap-1.5 rounded-full bg-[#1a73e8] px-3.5 py-1 text-xs font-medium text-white transition hover:bg-[#1765cc]"
+                            >
+                                <PlayCircle className="h-3.5 w-3.5" />
+                                {t.rejoinAccount}
+                            </button>
+                        )}
+                </div>
+            </div>
+
+            {/* Returning Customer Rejoin / New Loan Panel */}
+            {rejoinOpen && (
+                <section
+                    className={`mb-6 rounded-2xl border p-5 ${
+                        isDark
+                            ? "border-[#8ab4f8]/30 bg-[#18191c]"
+                            : "border-[#1a73e8]/30 bg-[#f8fbff]"
                     }`}
                 >
-                    {customer.clientStatus}
-                </span>
-            </div>
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                            <PlusCircle className="h-4 w-4 text-[#1a73e8]" />
+                            <h2 className="text-base font-semibold">
+                                {t.rejoinAccount} — {customer.fullName} ({customer.customerId})
+                            </h2>
+                        </div>
+                        {customer.clientStatus !== "ACTIVE" && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const next = rejoinCustomerAccount(state, {
+                                        customerId: customer.customerId,
+                                        actorName: session.userName || "Admin",
+                                    });
+                                    setState(next);
+                                    setRejoinOpen(false);
+                                    setSavedMsg("Account Reactivated");
+                                    setTimeout(() => setSavedMsg(null), 3000);
+                                }}
+                                className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                                    isDark
+                                        ? "border-white/15 text-[#e8eaed]"
+                                        : "border-black/15 text-[#202124]"
+                                }`}
+                            >
+                                {t.reactivateOnly}
+                            </button>
+                        )}
+                    </div>
+
+                    <p className={`mb-3 text-xs ${mutedCls}`}>
+                        All previous KYC, witness details, loans, and payment logs stay preserved under{" "}
+                        <span className="font-mono font-semibold">{customer.customerId}</span>.
+                    </p>
+
+                    {rejoinError && (
+                        <p className="mb-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+                            {rejoinError}
+                        </p>
+                    )}
+
+                    <form
+                        onSubmit={(e) => {
+                            e.preventDefault();
+                            setRejoinError(null);
+                            const p = Number(newPrincipal);
+                            const d = Math.round(Number(newDays));
+                            const ret = Number(newReturnInr);
+                            const every = Math.round(Number(newEveryDays) || 1);
+                            if (!Number.isFinite(p) || p <= 0) {
+                                setRejoinError("Enter a valid principal amount (> 0).");
+                                return;
+                            }
+                            if (!Number.isFinite(d) || d < 1) {
+                                setRejoinError("Duration (Days) must be at least 1.");
+                                return;
+                            }
+                            if (!Number.isFinite(ret) || ret <= 0) {
+                                setRejoinError("Enter a valid total return amount (> 0).");
+                                return;
+                            }
+                            if (!Number.isFinite(every) || every < 1) {
+                                setRejoinError("Repay every (Days) must be at least 1.");
+                                return;
+                            }
+                            const freq: RepaymentFrequency =
+                                every >= 28 ? "MONTHLY" : every === 7 ? "WEEKLY" : "DAILY";
+                            const next = createLoanAndDisburse(state, {
+                                customerId: customer.customerId,
+                                principalInr: p,
+                                annualRatePct: 0,
+                                tenureCount: computeInstallmentCountFromDays(d, freq, every),
+                                durationDays: d,
+                                repaymentEveryDays: every,
+                                fixedTotalReturnInr: ret,
+                                frequency: freq,
+                                model: "FIXED_RETURN" as InterestModel,
+                                agentId: customer.allocatedAgentId || session.agentId,
+                            });
+                            setState(next);
+                            setNewPrincipal("");
+                            setNewDays("");
+                            setNewReturnInr("");
+                            setNewEveryDays("1");
+                            setRejoinOpen(false);
+                            setSavedMsg(`Rejoined with ₹${p} Loan`);
+                            setTimeout(() => setSavedMsg(null), 3500);
+                        }}
+                        className="grid gap-3 sm:grid-cols-5"
+                    >
+                        <input
+                            type="number"
+                            min="1"
+                            step="any"
+                            placeholder="Loan Amount (₹)"
+                            value={newPrincipal}
+                            onChange={(e) => setNewPrincipal(e.target.value)}
+                            className={`rounded-xl border px-3 py-2 text-sm ${inputCls}`}
+                            required
+                        />
+                        <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            placeholder="Duration (Days)"
+                            value={newDays}
+                            onChange={(e) => setNewDays(e.target.value)}
+                            className={`rounded-xl border px-3 py-2 text-sm ${inputCls}`}
+                            required
+                        />
+                        <input
+                            type="number"
+                            min="1"
+                            step="any"
+                            placeholder="Total Return (₹)"
+                            value={newReturnInr}
+                            onChange={(e) => setNewReturnInr(e.target.value)}
+                            className={`rounded-xl border px-3 py-2 text-sm ${inputCls}`}
+                            required
+                        />
+                        <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            placeholder="Repay Every (Days)"
+                            value={newEveryDays}
+                            onChange={(e) => setNewEveryDays(e.target.value)}
+                            className={`rounded-xl border px-3 py-2 text-sm ${inputCls}`}
+                            required
+                        />
+                        <button
+                            type="submit"
+                            className="rounded-xl bg-[#1a73e8] px-4 py-2 text-sm font-medium text-white transition hover:bg-[#1765cc]"
+                        >
+                            {t.disburseBtn}
+                        </button>
+                    </form>
+                </section>
+            )}
 
             {/* 4 Clear Money Status Cards */}
             <section className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -492,6 +707,168 @@ function CustomerProfileContent() {
                     )}
                 </div>
             </section>
+
+            {/* Witness / Guarantor Details Card */}
+            {customer.witness && (
+                <section className={`mb-6 rounded-2xl border p-5 ${cardCls}`}>
+                    <div className="mb-3 flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                            <UserCheck className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
+                            <h2 className="text-base font-semibold">{t.witnessSectionTitle}</h2>
+                        </div>
+                        <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                                isDark
+                                    ? "bg-[#8ab4f8]/15 text-[#8ab4f8]"
+                                    : "bg-[#e8f0fe] text-[#1a73e8]"
+                            }`}
+                        >
+                            Verified Witness
+                        </span>
+                    </div>
+
+                    <div className="grid gap-4 md:grid-cols-12">
+                        <dl className="space-y-2 text-sm md:col-span-7">
+                            <div className="flex justify-between gap-4">
+                                <dt className={mutedCls}>{t.witnessFullName}</dt>
+                                <dd className="font-medium">{customer.witness.fullName}</dd>
+                            </div>
+                            <div className="flex justify-between gap-4">
+                                <dt className={mutedCls}>{t.witnessMobile}</dt>
+                                <dd className="font-mono font-medium">{customer.witness.mobile}</dd>
+                            </div>
+                            <div className="flex justify-between gap-4">
+                                <dt className={mutedCls}>{t.witnessAadhaar}</dt>
+                                <dd className="font-mono font-medium">
+                                    {customer.witness.aadhaarMasked}
+                                </dd>
+                            </div>
+                            <div className="flex justify-between gap-4">
+                                <dt className={mutedCls}>{t.witnessAddress}</dt>
+                                <dd className="text-right font-medium">{customer.witness.address}</dd>
+                            </div>
+                        </dl>
+
+                        {(customer.witness.photoDataUrl || customer.witness.idPhotoDataUrl) && (
+                            <div className="grid grid-cols-2 gap-3 md:col-span-5">
+                                {customer.witness.photoDataUrl && (
+                                    <div>
+                                        <p className={`mb-1 text-[11px] ${mutedCls}`}>
+                                            {t.witnessPhoto}
+                                        </p>
+                                        <img
+                                            src={customer.witness.photoDataUrl}
+                                            alt={t.witnessPhoto}
+                                            className="h-24 w-full rounded-xl border border-black/10 object-cover"
+                                        />
+                                    </div>
+                                )}
+                                {customer.witness.idPhotoDataUrl && (
+                                    <div>
+                                        <p className={`mb-1 text-[11px] ${mutedCls}`}>
+                                            {t.witnessIdPhoto}
+                                        </p>
+                                        <img
+                                            src={customer.witness.idPhotoDataUrl}
+                                            alt={t.witnessIdPhoto}
+                                            className="h-24 w-full rounded-xl border border-black/10 object-cover"
+                                        />
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </section>
+            )}
+
+            {/* Past Loans & Account Lifecycle History */}
+            {(customerLoans.length > 0 || (customer.lifecycleHistory && customer.lifecycleHistory.length > 0)) && (
+                <section className={`mb-6 overflow-hidden rounded-2xl border ${cardCls}`}>
+                    <div
+                        className={`flex items-center justify-between border-b px-5 py-3.5 ${
+                            isDark ? "border-[#2d2e30]" : "border-[#e8eaed]"
+                        }`}
+                    >
+                        <div className="flex items-center gap-2">
+                            <History className={`h-4 w-4 ${mutedCls}`} />
+                            <h2 className="text-base font-semibold">{t.pastLoansHistory}</h2>
+                        </div>
+                        <span className={`text-xs ${mutedCls}`}>
+                            {customerLoans.length} loan{customerLoans.length === 1 ? "" : "s"}
+                        </span>
+                    </div>
+
+                    <div className="divide-y divide-inherit">
+                        {customerLoans.map((loan, idx) => (
+                            <div
+                                key={loan.id}
+                                className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-xs"
+                            >
+                                <div>
+                                    <p className="font-semibold">
+                                        Loan #{customerLoans.length - idx} •{" "}
+                                        {formatInrFromPaise(loan.principalPaise)} →{" "}
+                                        {formatInrFromPaise(loan.totalPayablePaise)}
+                                    </p>
+                                    <p className={`mt-0.5 ${mutedCls}`}>
+                                        Started{" "}
+                                        {new Date(loan.createdAt).toLocaleDateString("en-IN", {
+                                            day: "2-digit",
+                                            month: "short",
+                                            year: "numeric",
+                                        })}{" "}
+                                        • EMI {formatInrFromPaise(loan.installmentPaise)} ({loan.frequency})
+                                    </p>
+                                </div>
+                                <div className="flex items-center gap-3">
+                                    <span>
+                                        Paid:{" "}
+                                        <strong className={isDark ? "text-[#81c995]" : "text-[#1e8e3e]"}>
+                                            {formatInrFromPaise(loan.collectedPaise)}
+                                        </strong>
+                                    </span>
+                                    <span
+                                        className={`rounded-full px-2.5 py-0.5 font-medium ${
+                                            loan.status === "CLOSED"
+                                                ? isDark
+                                                    ? "bg-white/10 text-[#9aa0a6]"
+                                                    : "bg-black/[0.06] text-[#5f6368]"
+                                                : isDark
+                                                  ? "bg-[#81c995]/15 text-[#81c995]"
+                                                  : "bg-[#e6f4ea] text-[#137333]"
+                                        }`}
+                                    >
+                                        {loan.status === "CLOSED" ? "SETTLED / CLOSED" : loan.status}
+                                    </span>
+                                </div>
+                            </div>
+                        ))}
+
+                        {customer.lifecycleHistory?.map((ev) => (
+                            <div
+                                key={ev.id}
+                                className={`flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 text-xs ${
+                                    isDark ? "bg-white/[0.02]" : "bg-[#f8f9fa]"
+                                }`}
+                            >
+                                <span>
+                                    <strong className="font-mono">{ev.action}</strong> — {ev.note}
+                                </span>
+                                <span className={mutedCls}>
+                                    {new Date(ev.at).toLocaleString("en-IN", {
+                                        day: "2-digit",
+                                        month: "short",
+                                        year: "numeric",
+                                        hour: "2-digit",
+                                        minute: "2-digit",
+                                    })}{" "}
+                                    • {ev.actorName}
+                                </span>
+                            </div>
+                        ))}
+                    </div>
+                </section>
+            )}
 
             {/* Full Payment & Disbursement Logs */}
             <section className={`overflow-hidden rounded-2xl border ${cardCls}`}>

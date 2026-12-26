@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { BarChart3, Building2, Download, Lock, Plus, Users } from "lucide-react";
+import { BarChart3, Building2, Download, FileSpreadsheet, Lock, Plus, Users } from "lucide-react";
 import { CashflowCharts } from "@/components/cashflow/CashflowCharts";
 import { CashflowShell } from "@/components/cashflow/CashflowShell";
 import { COPY } from "@/lib/cashflow/i18n";
@@ -9,6 +9,7 @@ import { formatInrFromPaise } from "@/lib/cashflow/math";
 import {
     exportCashflowBackupJson,
     exportCashflowExcelCsv,
+    exportCustomersLoanExcel,
     saveCashflowState,
 } from "@/lib/cashflow/store";
 import { useCashflowApp } from "@/lib/cashflow/useCashflowApp";
@@ -140,6 +141,25 @@ export default function CashflowReportsPage() {
                             {t.backupDb}
                         </button>
                     )}
+                    <button
+                        type="button"
+                        onClick={() =>
+                            exportCustomersLoanExcel(
+                                state,
+                                session.role === "SUB_ADMIN"
+                                    ? state.customers.filter((c) => c.cellCode === session.cellCode)
+                                    : state.customers
+                            )
+                        }
+                        className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium transition ${
+                            isDark
+                                ? "border-[#81c995]/40 bg-[#81c995]/15 text-[#81c995] hover:bg-[#81c995]/25"
+                                : "border-[#1e8e3e]/30 bg-[#e6f4ea] text-[#137333] hover:bg-[#ceead6]"
+                        }`}
+                    >
+                        <FileSpreadsheet className="h-4 w-4" />
+                        {t.exportExcelBtn}
+                    </button>
                     <button
                         type="button"
                         onClick={() => exportCashflowExcelCsv(state)}

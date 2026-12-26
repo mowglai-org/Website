@@ -142,11 +142,19 @@ export default function CashflowSignInPage() {
                         </button>
                     </div>
 
-                    {state.users.length === 1 && state.customers.length === 0 && (
-                        <p className={`mt-5 text-center text-[11px] ${mutedCls}`}>
-                            Initial Owner Setup: <span className="font-mono font-semibold">admin</span> /{" "}
-                            <span className="font-mono font-semibold">admin123</span>
-                        </p>
+                    {state.customers.length === 0 && (
+                        <div className={`mt-5 space-y-1 text-center text-[11px] ${mutedCls}`}>
+                            <p>
+                                Owner Login:{" "}
+                                <span className="font-mono font-semibold">owner.cashflow</span> /{" "}
+                                <span className="font-mono font-semibold">CashFlow@2026</span>
+                            </p>
+                            <p>
+                                Demo Agent:{" "}
+                                <span className="font-mono font-semibold">demo.agent</span> /{" "}
+                                <span className="font-mono font-semibold">Agent@2026</span>
+                            </p>
+                        </div>
                     )}
                 </form>
             </div>

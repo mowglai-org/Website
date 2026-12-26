@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useTheme } from "next-themes";
-import { Instagram, Linkedin } from "lucide-react";
+import { Instagram, Linkedin } from "@/components/icons/BrandIcons";
 import MowglaiLogo from "@/components/MowglaiLogo";
 import XLogo from "@/components/icons/XLogo";
 

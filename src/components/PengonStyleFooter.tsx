@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Instagram, Linkedin, ArrowUpRight, Mail } from "lucide-react";
+import { ArrowUpRight, Mail } from "lucide-react";
+import { Instagram, Linkedin } from "@/components/icons/BrandIcons";
 import { motion } from "framer-motion";
 import MowglaiLogo from "@/components/MowglaiLogo";
 import XLogo from "@/components/icons/XLogo";

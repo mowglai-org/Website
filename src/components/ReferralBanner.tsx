@@ -15,7 +15,9 @@ const SIDE_TAB_THRESHOLD = 150;
 
 const ReferralBanner = () => {
     const pathname = usePathname();
-    const isCashflow = pathname?.startsWith("/automation/cashflow") ?? false;
+    const isCashflow =
+        (pathname?.startsWith("/automation/cashflow") || pathname?.startsWith("/secure-qa")) ??
+        false;
     const [showButton, setShowButton] = React.useState(false);
     const [isModalOpen, setIsModalOpen] = React.useState(false);
     const [isMenuOpen, setIsMenuOpen] = React.useState(false);

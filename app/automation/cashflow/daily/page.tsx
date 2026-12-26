@@ -19,13 +19,18 @@ import {
     Wallet,
     X,
 } from "lucide-react";
+import { CashflowCalendar } from "@/components/cashflow/CashflowCalendar";
 import { CashflowCharts } from "@/components/cashflow/CashflowCharts";
 import { CashflowSelect } from "@/components/cashflow/CashflowSelect";
 import { CashflowShell } from "@/components/cashflow/CashflowShell";
+import { ReminderBadge } from "@/components/cashflow/ReminderBadge";
+import { reminderNameClasses, reminderRowClasses } from "@/lib/cashflow/reminderStyles";
 import { COPY } from "@/lib/cashflow/i18n";
 import {
     computeLoanBalanceStatus,
+    computeLoanReminderStatus,
     formatInrFromPaise,
+    getRepaymentPeriodDays,
     previewPaymentImpact,
 } from "@/lib/cashflow/math";
 import {
@@ -43,6 +48,7 @@ function CashflowDailyContent() {
     const [loanId, setLoanId] = useState("");
     const [amountInr, setAmountInr] = useState("");
     const [savedMsg, setSavedMsg] = useState<string | null>(null);
+    const [activeReminderBucket, setActiveReminderBucket] = useState<"orange" | "red" | null>(null);
 
     const openCustomerId = searchParams.get("customer");
 
@@ -102,12 +108,23 @@ function CashflowDailyContent() {
             return {
                 todayCollected: 0,
                 todayDisbursed: 0,
+                totalCollected: 0,
                 outstanding: 0,
                 recoveryPct: 0,
                 agentCollectedToday: 0,
+                agentCollectedTotal: 0,
+                agentToBeCollected: 0,
                 branchCollectedToday: 0,
+                branchTotalCollected: 0,
+                branchToBeCollected: 0,
                 branchOverdue: 0,
                 branchUncollectedToday: 0,
+                orangeCount: 0,
+                redCount: 0,
+                branchOrangeCount: 0,
+                branchRedCount: 0,
+                agentOrangeCount: 0,
+                agentRedCount: 0,
                 agentUncollectedList: [] as Array<{
                     agentId: string;
                     agentName: string;
@@ -131,9 +148,37 @@ function CashflowDailyContent() {
         const recoveryPct =
             totalPayable > 0 ? Math.round((totalCollected / totalPayable) * 1000) / 10 : 0;
 
+        const agentCustIds = new Set(
+            state.customers
+                .filter(
+                    (c) =>
+                        c.allocatedAgentId === session.agentId &&
+                        c.clientStatus !== "SUPERSEDED"
+                )
+                .map((c) => c.customerId)
+        );
+        const agentLoans = state.loans.filter((l) => agentCustIds.has(l.customerId));
+        const agentCollectedTotal = agentLoans.reduce((s, l) => s + l.collectedPaise, 0);
+        const agentToBeCollected = Math.max(
+            0,
+            agentLoans.reduce((s, l) => s + l.totalPayablePaise, 0) - agentCollectedTotal
+        );
+
         const agentCollectedToday = todayTxs
             .filter((tx) => tx.txType === "COLLECTION" && tx.agentId === session.agentId)
             .reduce((s, tx) => s + tx.amountPaise, 0);
+
+        const branchCustIds = new Set(
+            state.customers
+                .filter((c) => c.cellCode === session.cellCode && c.clientStatus !== "SUPERSEDED")
+                .map((c) => c.customerId)
+        );
+        const branchLoans = state.loans.filter((l) => branchCustIds.has(l.customerId));
+        const branchTotalCollected = branchLoans.reduce((s, l) => s + l.collectedPaise, 0);
+        const branchToBeCollected = Math.max(
+            0,
+            branchLoans.reduce((s, l) => s + l.totalPayablePaise, 0) - branchTotalCollected
+        );
 
         const branchCollectedToday = todayTxs
             .filter((tx) => tx.txType === "COLLECTION" && tx.cellCode === session.cellCode)
@@ -142,6 +187,27 @@ function CashflowDailyContent() {
         const branchOverdue = state.customers.filter(
             (c) => c.cellCode === session.cellCode && c.clientStatus === "OVERDUE"
         ).length;
+
+        let orangeCount = 0;
+        let redCount = 0;
+        let branchOrangeCount = 0;
+        let branchRedCount = 0;
+        let agentOrangeCount = 0;
+        let agentRedCount = 0;
+
+        for (const l of state.loans) {
+            if (l.status === "CLOSED") continue;
+            const rem = computeLoanReminderStatus(l, state.transactions);
+            if (rem.color === "orange") {
+                orangeCount += 1;
+                if (branchCustIds.has(l.customerId)) branchOrangeCount += 1;
+                if (agentCustIds.has(l.customerId)) agentOrangeCount += 1;
+            } else if (rem.color === "red") {
+                redCount += 1;
+                if (branchCustIds.has(l.customerId)) branchRedCount += 1;
+                if (agentCustIds.has(l.customerId)) agentRedCount += 1;
+            }
+        }
 
         // Sub-Admin Alert: compute how much is NOT collected today and from which agent
         const branchAgentsList = state.agents.filter((a) => a.cellCode === session.cellCode);
@@ -188,12 +254,23 @@ function CashflowDailyContent() {
         return {
             todayCollected,
             todayDisbursed,
+            totalCollected,
             outstanding,
             recoveryPct,
             agentCollectedToday,
+            agentCollectedTotal,
+            agentToBeCollected,
             branchCollectedToday,
+            branchTotalCollected,
+            branchToBeCollected,
             branchOverdue,
             branchUncollectedToday,
+            orangeCount,
+            redCount,
+            branchOrangeCount,
+            branchRedCount,
+            agentOrangeCount,
+            agentRedCount,
             agentUncollectedList,
             branchProgress,
         };
@@ -218,6 +295,27 @@ function CashflowDailyContent() {
     const openedBalance = openedPrimaryLoan
         ? computeLoanBalanceStatus(openedPrimaryLoan, state.transactions)
         : null;
+
+    const scopedActiveLoans = state.loans.filter((l) => {
+        if (l.status === "CLOSED") return false;
+        const cust = state.customers.find((c) => c.customerId === l.customerId);
+        if (!cust || cust.clientStatus === "SUPERSEDED") return false;
+        if (session.role === "AGENT") return cust.allocatedAgentId === session.agentId;
+        if (session.role === "SUB_ADMIN") return cust.cellCode === session.cellCode;
+        return true;
+    });
+
+    const reminderBucketItems = activeReminderBucket
+        ? scopedActiveLoans
+              .map((loan) => {
+                  const customer = state.customers.find((c) => c.customerId === loan.customerId);
+                  const reminder = computeLoanReminderStatus(loan, state.transactions);
+                  const bal = computeLoanBalanceStatus(loan, state.transactions);
+                  const agent = state.agents.find((a) => a.id === customer?.allocatedAgentId);
+                  return { loan, customer, reminder, bal, agent };
+              })
+              .filter((item) => item.reminder.color === activeReminderBucket)
+        : [];
 
     const handleCollect = (e: React.FormEvent) => {
         e.preventDefault();
@@ -284,24 +382,70 @@ function CashflowDailyContent() {
                         <p className={`text-sm ${mutedCls}`}>{session.userName}</p>
                     </div>
 
-                    {/* 2 Simple Numbers */}
-                    <div className="grid grid-cols-2 gap-3">
+                    {/* Collected vs To Be Collected + Color-Coded Reminder Counts */}
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.todayCollected}</span>
+                                <span className={`text-xs ${mutedCls}`}>Collected</span>
                                 <Wallet className={`h-4 w-4 ${isDark ? "text-[#81c995]" : "text-[#1e8e3e]"}`} />
                             </div>
-                            <p className="mt-2 text-2xl font-semibold">
-                                {formatInrFromPaise(metrics.agentCollectedToday)}
+                            <p className="mt-1.5 text-lg font-semibold">
+                                {formatInrFromPaise(metrics.agentCollectedTotal)}
+                            </p>
+                            <p className={`text-[11px] ${mutedCls}`}>
+                                Today: {formatInrFromPaise(metrics.agentCollectedToday)}
                             </p>
                         </div>
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.myClients}</span>
-                                <Users className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
+                                <span className={`text-xs ${mutedCls}`}>To Be Collected</span>
+                                <TrendingUp className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
                             </div>
-                            <p className="mt-2 text-2xl font-semibold">{activeLoans.length}</p>
+                            <p className="mt-1.5 text-lg font-semibold">
+                                {formatInrFromPaise(metrics.agentToBeCollected)}
+                            </p>
+                            <p className={`text-[11px] ${mutedCls}`}>
+                                {activeLoans.length} active loans
+                            </p>
                         </div>
+                        <button
+                            type="button"
+                            onClick={() => setActiveReminderBucket("orange")}
+                            className={`rounded-2xl border p-4 text-left transition hover:shadow-md ${
+                                isDark
+                                    ? "border-orange-500/30 bg-orange-500/10 hover:bg-orange-500/15"
+                                    : "border-orange-300 bg-orange-50 hover:bg-orange-100/80"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-orange-700 dark:text-orange-300">
+                                Due Today / 1 Missed
+                            </span>
+                            <p className="mt-1.5 text-xl font-bold text-orange-700 dark:text-orange-300">
+                                {metrics.agentOrangeCount}
+                            </p>
+                            <span className="text-[10px] text-orange-700/80 underline dark:text-orange-300/80">
+                                View list
+                            </span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveReminderBucket("red")}
+                            className={`rounded-2xl border p-4 text-left transition hover:shadow-md ${
+                                isDark
+                                    ? "border-red-500/30 bg-red-500/10 hover:bg-red-500/15"
+                                    : "border-red-300 bg-red-50 hover:bg-red-100/80"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-red-700 dark:text-red-300">
+                                Home Visit (2+ Missed)
+                            </span>
+                            <p className="mt-1.5 text-xl font-bold text-red-700 dark:text-red-300">
+                                {metrics.agentRedCount}
+                            </p>
+                            <span className="text-[10px] text-red-700/80 underline dark:text-red-300/80">
+                                View list
+                            </span>
+                        </button>
                     </div>
 
                     {/* Big One-Tap Collect Box */}
@@ -410,71 +554,110 @@ function CashflowDailyContent() {
                     </form>
                     )}
 
-                    {/* Tap-to-Fill Client Checklist */}
+                    {/* Tap-to-Fill Client Checklist — Color-Coded Collection Queue */}
                     <div className={`overflow-hidden rounded-2xl border ${cardCls}`}>
                         <div
-                            className={`border-b px-5 py-3.5 ${
+                            className={`flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5 ${
                                 isDark ? "border-[#2d2e30]" : "border-[#e8eaed]"
                             }`}
                         >
-                            <h2 className="text-sm font-semibold">{t.tapToFill}</h2>
+                            <h2 className="text-sm font-semibold">
+                                Collect From ({activeLoans.length})
+                            </h2>
+                            <span className={`text-[11px] ${mutedCls}`}>
+                                Orange: Due / 1 Missed • Red: Home Visit
+                            </span>
                         </div>
                         <div className="divide-y divide-inherit">
-                            {activeLoans.map((l) => {
-                                const cust = state.customers.find((c) => c.customerId === l.customerId);
-                                const bal = computeLoanBalanceStatus(l, state.transactions);
-                                const dueNow =
-                                    bal.nextInstallmentDuePaise > 0
-                                        ? bal.nextInstallmentDuePaise
-                                        : l.installmentPaise;
-                                const selected = loanId === l.id;
-                                return (
-                                    <div
-                                        key={l.id}
-                                        className={`flex items-center justify-between gap-2 px-5 py-3.5 transition ${
-                                            selected
-                                                ? isDark
-                                                    ? "bg-[#81c995]/10"
-                                                    : "bg-[#e6f4ea]/60"
-                                                : isDark
-                                                  ? "hover:bg-[#292a2d]"
-                                                  : "hover:bg-[#f8f9fa]"
-                                        }`}
-                                    >
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setLoanId(l.id);
-                                                setAmountInr((dueNow / 100).toFixed(2));
-                                            }}
-                                            className="flex-1 text-left"
-                                        >
-                                            <p className="text-sm font-medium">
-                                                {cust?.fullName || l.customerId}
-                                            </p>
-                                            <p className={`text-xs ${mutedCls}`}>
-                                                {t.nextDueAmount}: {formatInrFromPaise(dueNow)}
-                                                {bal.advancePaise > 0 &&
-                                                    ` • ${t.advanceCredit}: ${formatInrFromPaise(bal.advancePaise)}`}
-                                                {bal.carryForwardDuePaise > 0 &&
-                                                    ` • ${t.carryForwardDue}: ${formatInrFromPaise(bal.carryForwardDuePaise)}`}
-                                            </p>
-                                        </button>
-                                        <Link
-                                            href={`/automation/cashflow/profile?id=${encodeURIComponent(l.customerId)}`}
-                                            className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-                                                isDark
-                                                    ? "border-[#3c4043] text-[#8ab4f8]"
-                                                    : "border-[#dadce0] text-[#1a73e8]"
+                            {[...activeLoans]
+                                .sort((a, b) => {
+                                    const rank = (c: "red" | "orange" | "green") =>
+                                        c === "red" ? 0 : c === "orange" ? 1 : 2;
+                                    const ra = computeLoanReminderStatus(a, state.transactions).color;
+                                    const rb = computeLoanReminderStatus(b, state.transactions).color;
+                                    return rank(ra) - rank(rb);
+                                })
+                                .map((l) => {
+                                    const cust = state.customers.find(
+                                        (c) => c.customerId === l.customerId
+                                    );
+                                    const bal = computeLoanBalanceStatus(l, state.transactions);
+                                    const reminder = computeLoanReminderStatus(l, state.transactions);
+                                    const dueNow =
+                                        bal.nextInstallmentDuePaise > 0
+                                            ? bal.nextInstallmentDuePaise
+                                            : l.installmentPaise;
+                                    const selected = loanId === l.id;
+                                    return (
+                                        <div
+                                            key={l.id}
+                                            className={`flex items-center justify-between gap-2 px-5 py-3.5 transition ${
+                                                selected
+                                                    ? isDark
+                                                        ? "bg-[#81c995]/10"
+                                                        : "bg-[#e6f4ea]/60"
+                                                    : reminderRowClasses(reminder.color, isDark)
                                             }`}
                                         >
-                                            {t.viewProfile}
-                                        </Link>
-                                    </div>
-                                );
-                            })}
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setLoanId(l.id);
+                                                    setAmountInr((dueNow / 100).toFixed(2));
+                                                }}
+                                                className="flex-1 text-left"
+                                            >
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <p
+                                                        className={`text-sm font-semibold ${reminderNameClasses(
+                                                            reminder.color,
+                                                            isDark
+                                                        )}`}
+                                                    >
+                                                        {cust?.fullName || l.customerId}
+                                                    </p>
+                                                    <ReminderBadge
+                                                        reminder={reminder}
+                                                        isDark={isDark}
+                                                    />
+                                                </div>
+                                                <p className={`mt-0.5 text-xs ${mutedCls}`}>
+                                                    {t.nextDueAmount}: {formatInrFromPaise(dueNow)} •
+                                                    To Collect:{" "}
+                                                    {formatInrFromPaise(bal.remainingDebtPaise)}
+                                                    {bal.advancePaise > 0 &&
+                                                        ` • ${t.advanceCredit}: ${formatInrFromPaise(bal.advancePaise)}`}
+                                                    {bal.carryForwardDuePaise > 0 &&
+                                                        ` • ${t.carryForwardDue}: ${formatInrFromPaise(bal.carryForwardDuePaise)}`}
+                                                </p>
+                                            </button>
+                                            <Link
+                                                href={`/automation/cashflow/profile?id=${encodeURIComponent(l.customerId)}`}
+                                                className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                                                    isDark
+                                                        ? "border-[#3c4043] text-[#8ab4f8]"
+                                                        : "border-[#dadce0] text-[#1a73e8]"
+                                                }`}
+                                            >
+                                                {t.viewProfile}
+                                            </Link>
+                                        </div>
+                                    );
+                                })}
                         </div>
                     </div>
+
+                    {/* Agent Repayment Calendar */}
+                    <CashflowCalendar
+                        loans={scopedActiveLoans}
+                        customers={state.customers}
+                        transactions={state.transactions}
+                        isDark={isDark}
+                        onSelectLoanToCollect={(selectedId, amt) => {
+                            setLoanId(selectedId);
+                            setAmountInr(amt);
+                        }}
+                    />
 
                     {/* Floating Bottom-Right Blue "+ Add Customer" Button for Agent */}
                     <Link
@@ -512,33 +695,67 @@ function CashflowDailyContent() {
                         </Link>
                     </div>
 
-                    {/* 3 Simple Branch Cards */}
-                    <div className="grid gap-3 sm:grid-cols-3">
+                    {/* Branch Collected vs To Be Collected + Color Reminders */}
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.todayCollected}</span>
+                                <span className={`text-xs ${mutedCls}`}>Total Collected</span>
                                 <Wallet className={`h-4 w-4 ${isDark ? "text-[#81c995]" : "text-[#1e8e3e]"}`} />
                             </div>
                             <p className="mt-2 text-2xl font-semibold">
-                                {formatInrFromPaise(metrics.branchCollectedToday)}
+                                {formatInrFromPaise(metrics.branchTotalCollected)}
+                            </p>
+                            <p className={`text-[11px] ${mutedCls}`}>
+                                Today: {formatInrFromPaise(metrics.branchCollectedToday)}
                             </p>
                         </div>
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.branchAgents}</span>
-                                <Users className={`h-4 w-4 ${isDark ? "text-[#fdd663]" : "text-[#e37400]"}`} />
+                                <span className={`text-xs ${mutedCls}`}>To Be Collected</span>
+                                <TrendingUp className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
                             </div>
                             <p className="mt-2 text-2xl font-semibold">
-                                {state.agents.filter((a) => a.cellCode === session.cellCode).length}
+                                {formatInrFromPaise(metrics.branchToBeCollected)}
                             </p>
                         </div>
-                        <div className={`rounded-2xl border p-4 ${cardCls}`}>
-                            <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.overdueClients}</span>
-                                <AlertCircle className={`h-4 w-4 ${isDark ? "text-[#f28b82]" : "text-[#d93025]"}`} />
-                            </div>
-                            <p className="mt-2 text-2xl font-semibold">{metrics.branchOverdue}</p>
-                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setActiveReminderBucket("orange")}
+                            className={`rounded-2xl border p-4 text-left transition hover:shadow-md ${
+                                isDark
+                                    ? "border-orange-500/30 bg-orange-500/10 hover:bg-orange-500/15"
+                                    : "border-orange-300 bg-orange-50 hover:bg-orange-100/80"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-orange-700 dark:text-orange-300">
+                                Due Today / 1 Missed
+                            </span>
+                            <p className="mt-2 text-2xl font-bold text-orange-700 dark:text-orange-300">
+                                {metrics.branchOrangeCount}
+                            </p>
+                            <span className="text-[10px] text-orange-700/80 underline dark:text-orange-300/80">
+                                View customer list
+                            </span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveReminderBucket("red")}
+                            className={`rounded-2xl border p-4 text-left transition hover:shadow-md ${
+                                isDark
+                                    ? "border-red-500/30 bg-red-500/10 hover:bg-red-500/15"
+                                    : "border-red-300 bg-red-50 hover:bg-red-100/80"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-red-700 dark:text-red-300">
+                                Home Visit Required
+                            </span>
+                            <p className="mt-2 text-2xl font-bold text-red-700 dark:text-red-300">
+                                {metrics.branchRedCount}
+                            </p>
+                            <span className="text-[10px] text-red-700/80 underline dark:text-red-300/80">
+                                View customer list
+                            </span>
+                        </button>
                     </div>
 
                     {/* Sub-Admin Alert: Not Collected Today & From Which Agent */}
@@ -595,6 +812,14 @@ function CashflowDailyContent() {
                         isDark={isDark}
                         lang={session.lang}
                         scopeLabel={session.cellCode}
+                    />
+
+                    {/* Branch Repayment Calendar */}
+                    <CashflowCalendar
+                        loans={scopedActiveLoans}
+                        customers={state.customers}
+                        transactions={state.transactions}
+                        isDark={isDark}
                     />
 
                     {/* Branch Agents */}
@@ -718,30 +943,24 @@ function CashflowDailyContent() {
                         </button>
                     </div>
 
-                    {/* 4 Simple Global KPIs */}
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    {/* Global Collected vs To Be Collected + Color Reminders */}
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.todayCollected}</span>
+                                <span className={`text-xs ${mutedCls}`}>Total Collected</span>
                                 <Wallet className={`h-4 w-4 ${isDark ? "text-[#81c995]" : "text-[#1e8e3e]"}`} />
                             </div>
                             <p className="mt-2 text-2xl font-semibold">
-                                {formatInrFromPaise(metrics.todayCollected)}
+                                {formatInrFromPaise(metrics.totalCollected)}
+                            </p>
+                            <p className={`text-[11px] ${mutedCls}`}>
+                                Today: {formatInrFromPaise(metrics.todayCollected)}
                             </p>
                         </div>
                         <div className={`rounded-2xl border p-4 ${cardCls}`}>
                             <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.todayDisbursed}</span>
-                                <IndianRupee className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
-                            </div>
-                            <p className="mt-2 text-2xl font-semibold">
-                                {formatInrFromPaise(metrics.todayDisbursed)}
-                            </p>
-                        </div>
-                        <div className={`rounded-2xl border p-4 ${cardCls}`}>
-                            <div className="flex items-center justify-between">
-                                <span className={`text-xs ${mutedCls}`}>{t.totalOutstanding}</span>
-                                <TrendingUp className={`h-4 w-4 ${isDark ? "text-[#fdd663]" : "text-[#e37400]"}`} />
+                                <span className={`text-xs ${mutedCls}`}>To Be Collected</span>
+                                <TrendingUp className={`h-4 w-4 ${isDark ? "text-[#8ab4f8]" : "text-[#1a73e8]"}`} />
                             </div>
                             <p className="mt-2 text-2xl font-semibold">
                                 {formatInrFromPaise(metrics.outstanding)}
@@ -754,6 +973,44 @@ function CashflowDailyContent() {
                             </div>
                             <p className="mt-2 text-2xl font-semibold">{metrics.recoveryPct}%</p>
                         </div>
+                        <button
+                            type="button"
+                            onClick={() => setActiveReminderBucket("orange")}
+                            className={`rounded-2xl border p-4 text-left transition hover:shadow-md ${
+                                isDark
+                                    ? "border-orange-500/30 bg-orange-500/10 hover:bg-orange-500/15"
+                                    : "border-orange-300 bg-orange-50 hover:bg-orange-100/80"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-orange-700 dark:text-orange-300">
+                                Due Today / 1 Missed
+                            </span>
+                            <p className="mt-2 text-2xl font-bold text-orange-700 dark:text-orange-300">
+                                {metrics.orangeCount}
+                            </p>
+                            <span className="text-[10px] text-orange-700/80 underline dark:text-orange-300/80">
+                                View customer list
+                            </span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveReminderBucket("red")}
+                            className={`rounded-2xl border p-4 text-left transition hover:shadow-md ${
+                                isDark
+                                    ? "border-red-500/30 bg-red-500/10 hover:bg-red-500/15"
+                                    : "border-red-300 bg-red-50 hover:bg-red-100/80"
+                            }`}
+                        >
+                            <span className="text-xs font-medium text-red-700 dark:text-red-300">
+                                Home Visit Required
+                            </span>
+                            <p className="mt-2 text-2xl font-bold text-red-700 dark:text-red-300">
+                                {metrics.redCount}
+                            </p>
+                            <span className="text-[10px] text-red-700/80 underline dark:text-red-300/80">
+                                View customer list
+                            </span>
+                        </button>
                     </div>
 
                     {/* Graphical Charts for Admin (All Branches) */}
@@ -855,6 +1112,14 @@ function CashflowDailyContent() {
                         </div>
                     </div>
 
+                    {/* Global Repayment Calendar */}
+                    <CashflowCalendar
+                        loans={scopedActiveLoans}
+                        customers={state.customers}
+                        transactions={state.transactions}
+                        isDark={isDark}
+                    />
+
                     {/* Clean Compact Recent Activity Feed */}
                     <div className={`overflow-hidden rounded-2xl border ${cardCls}`}>
                         <div
@@ -906,6 +1171,18 @@ function CashflowDailyContent() {
                         </div>
                     </div>
 
+                    {/* Agent Repayment Calendar */}
+                    <CashflowCalendar
+                        loans={scopedActiveLoans}
+                        customers={state.customers}
+                        transactions={state.transactions}
+                        isDark={isDark}
+                        onSelectLoanToCollect={(selectedId, amt) => {
+                            setLoanId(selectedId);
+                            setAmountInr(amt);
+                        }}
+                    />
+
                     {/* Floating Bottom-Right Blue "+ Add Customer" Button for Agent */}
                     <Link
                         href="/automation/cashflow/customers/new"
@@ -916,6 +1193,155 @@ function CashflowDailyContent() {
                     </Link>
                 </div>
             )}
+            {/* Clickable Orange / Red Reminder Customer List Modal */}
+            <AnimatePresence>
+                {activeReminderBucket && (
+                    <motion.div
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+                        onClick={() => setActiveReminderBucket(null)}
+                    >
+                        <motion.div
+                            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.96, y: 12 }}
+                            onClick={(e) => e.stopPropagation()}
+                            className={`max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-3xl border p-5 shadow-2xl sm:p-6 ${
+                                isDark
+                                    ? "border-white/15 bg-[#18191c] text-[#e8eaed]"
+                                    : "border-black/10 bg-white text-[#202124]"
+                            }`}
+                        >
+                            <div className="mb-4 flex items-center justify-between gap-3">
+                                <div>
+                                    <h3
+                                        className={`text-base font-semibold ${
+                                            activeReminderBucket === "red"
+                                                ? "text-red-600 dark:text-red-400"
+                                                : "text-orange-600 dark:text-orange-400"
+                                        }`}
+                                    >
+                                        {activeReminderBucket === "red"
+                                            ? "Home Visit Required (2+ Missed Dates)"
+                                            : "Due Today / 1 Missed Date"}
+                                    </h3>
+                                    <p className={`text-xs ${mutedCls}`}>
+                                        {reminderBucketItems.length} customer
+                                        {reminderBucketItems.length === 1 ? "" : "s"} to collect from
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveReminderBucket(null)}
+                                    className="rounded-full p-1.5 hover:bg-black/5 dark:hover:bg-white/10"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            </div>
+
+                            {reminderBucketItems.length === 0 ? (
+                                <p className={`py-8 text-center text-sm ${mutedCls}`}>
+                                    No customers in this category right now.
+                                </p>
+                            ) : (
+                                <div className="space-y-2.5">
+                                    {reminderBucketItems.map(({ loan, customer, reminder, bal, agent }) => {
+                                        const dueNow =
+                                            bal.nextInstallmentDuePaise > 0
+                                                ? bal.nextInstallmentDuePaise
+                                                : loan.installmentPaise;
+                                        const periodDays = getRepaymentPeriodDays(
+                                            loan.frequency,
+                                            loan.repaymentEveryDays
+                                        );
+                                        return (
+                                            <div
+                                                key={loan.id}
+                                                className={`rounded-2xl border p-4 ${
+                                                    isDark ? "border-white/10" : "border-black/10"
+                                                } ${reminderRowClasses(reminder.color, isDark)}`}
+                                            >
+                                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                                    <div>
+                                                        <p
+                                                            className={`text-sm font-semibold ${reminderNameClasses(
+                                                                reminder.color,
+                                                                isDark
+                                                            )}`}
+                                                        >
+                                                            {customer?.fullName || loan.customerId}{" "}
+                                                            <span className="font-mono text-xs font-normal opacity-75">
+                                                                ({loan.customerId})
+                                                            </span>
+                                                        </p>
+                                                        <p className={`mt-0.5 text-xs ${mutedCls}`}>
+                                                            {customer?.address || "—"} • Agent:{" "}
+                                                            {agent?.name || "—"}
+                                                        </p>
+                                                        <p className={`mt-0.5 text-xs ${mutedCls}`}>
+                                                            Every {periodDays} day
+                                                            {periodDays > 1 ? "s" : ""} • Next Due:{" "}
+                                                            {reminder.nextDueDateIso}
+                                                        </p>
+                                                    </div>
+                                                    <ReminderBadge reminder={reminder} isDark={isDark} />
+                                                </div>
+
+                                                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-black/5 pt-2.5 text-xs dark:border-white/10">
+                                                    <div className="flex flex-wrap gap-4">
+                                                        <span>
+                                                            EMI Due:{" "}
+                                                            <strong>{formatInrFromPaise(dueNow)}</strong>
+                                                        </span>
+                                                        <span>
+                                                            To Collect:{" "}
+                                                            <strong>
+                                                                {formatInrFromPaise(
+                                                                    bal.remainingDebtPaise
+                                                                )}
+                                                            </strong>
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        {session.role === "AGENT" && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setLoanId(loan.id);
+                                                                    setAmountInr((dueNow / 100).toFixed(2));
+                                                                    setActiveReminderBucket(null);
+                                                                }}
+                                                                className="rounded-full bg-[#1e8e3e] px-3 py-1 text-[11px] font-medium text-white hover:bg-[#188038]"
+                                                            >
+                                                                Collect Now
+                                                            </button>
+                                                        )}
+                                                        <Link
+                                                            href={`/automation/cashflow/profile?id=${encodeURIComponent(
+                                                                loan.customerId
+                                                            )}`}
+                                                            className={`rounded-full border px-3 py-1 text-[11px] font-medium ${
+                                                                isDark
+                                                                    ? "border-[#3c4043] text-[#8ab4f8]"
+                                                                    : "border-[#dadce0] text-[#1a73e8]"
+                                                            }`}
+                                                        >
+                                                            View Profile
+                                                        </Link>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
+
             {/* Auto-Opened New Customer Profile Modal on Home Page */}
             <AnimatePresence>
                 {openedCustomer && (

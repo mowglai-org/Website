@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertTriangle, ArrowLeft, Calculator, Lock, UserPlus } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Calculator, Lock, UserCheck, UserPlus } from "lucide-react";
 import { CashflowSelect } from "@/components/cashflow/CashflowSelect";
 import { CashflowShell } from "@/components/cashflow/CashflowShell";
 import { PhotoCaptureInput } from "@/components/cashflow/PhotoCaptureInput";
@@ -12,6 +12,7 @@ import {
     InterestModel,
     RepaymentFrequency,
     calculateLoanSchedule,
+    computeInstallmentCountFromDays,
     formatInrFromPaise,
 } from "@/lib/cashflow/math";
 import { createImmutableCustomer } from "@/lib/cashflow/store";
@@ -37,11 +38,27 @@ function NewCustomerContent() {
     const [facePhoto, setFacePhoto] = useState<string | undefined>(undefined);
     const [idPhoto, setIdPhoto] = useState<string | undefined>(undefined);
 
-    const [principalInr, setPrincipalInr] = useState<number>(5000);
-    const [annualRatePct, setAnnualRatePct] = useState<number>(24);
+    const [includeWitness, setIncludeWitness] = useState(false);
+    const [witnessName, setWitnessName] = useState("");
+    const [witnessMobile, setWitnessMobile] = useState("");
+    const [witnessAadhaar, setWitnessAadhaar] = useState("");
+    const [witnessAddress, setWitnessAddress] = useState("");
+    const [witnessPhoto, setWitnessPhoto] = useState<string | undefined>(undefined);
+    const [witnessIdPhoto, setWitnessIdPhoto] = useState<string | undefined>(undefined);
+
+    const [principalStr, setPrincipalStr] = useState<string>("");
+    const [durationDaysStr, setDurationDaysStr] = useState<string>("");
+    const [repaymentEveryDaysStr, setRepaymentEveryDaysStr] = useState<string>("");
+    const [fixedTotalReturnStr, setFixedTotalReturnStr] = useState<string>("");
+    const [annualRateStr, setAnnualRateStr] = useState<string>("");
     const [frequency, setFrequency] = useState<RepaymentFrequency>("DAILY");
-    const [tenureCount, setTenureCount] = useState<number>(365);
-    const [model, setModel] = useState<InterestModel>("FLAT");
+    const [model, setModel] = useState<InterestModel>("FIXED_RETURN");
+
+    const principalInr = Number(principalStr);
+    const durationDays = Math.round(Number(durationDaysStr));
+    const repaymentEveryDays = Math.round(Number(repaymentEveryDaysStr));
+    const fixedTotalReturnInr = Number(fixedTotalReturnStr);
+    const annualRatePct = Number(annualRateStr);
 
     const [error, setError] = useState<string | null>(null);
 
@@ -81,15 +98,45 @@ function NewCustomerContent() {
     }, [state, voidTargetId, session.role, session.agentId, session.cellCode, t.notAssignedError]);
 
     const schedulePreview = useMemo(() => {
-        if (!Number.isFinite(principalInr) || principalInr <= 0) return null;
+        if (
+            !Number.isFinite(principalInr) ||
+            principalInr <= 0 ||
+            !Number.isFinite(durationDays) ||
+            durationDays < 1 ||
+            !Number.isFinite(repaymentEveryDays) ||
+            repaymentEveryDays < 1
+        ) {
+            return null;
+        }
+        if (
+            model === "FIXED_RETURN" &&
+            (!Number.isFinite(fixedTotalReturnInr) || fixedTotalReturnInr <= 0)
+        ) {
+            return null;
+        }
         return calculateLoanSchedule({
             principalInr,
             annualRatePct: Number.isFinite(annualRatePct) ? annualRatePct : 0,
-            tenureCount: Number.isFinite(tenureCount) && tenureCount > 0 ? tenureCount : 1,
+            tenureCount: computeInstallmentCountFromDays(
+                durationDays,
+                frequency,
+                repaymentEveryDays
+            ),
+            durationDays,
+            repaymentEveryDays,
+            fixedTotalReturnInr,
             frequency,
             model,
         });
-    }, [principalInr, annualRatePct, tenureCount, frequency, model]);
+    }, [
+        principalInr,
+        annualRatePct,
+        durationDays,
+        repaymentEveryDays,
+        fixedTotalReturnInr,
+        frequency,
+        model,
+    ]);
 
     if (!ready || !state) {
         return (
@@ -117,6 +164,35 @@ function NewCustomerContent() {
             return;
         }
 
+        if (!voidTargetId) {
+            const hasAnyLoanField =
+                principalStr.trim() !== "" ||
+                durationDaysStr.trim() !== "" ||
+                repaymentEveryDaysStr.trim() !== "" ||
+                fixedTotalReturnStr.trim() !== "";
+            if (hasAnyLoanField) {
+                if (!Number.isFinite(principalInr) || principalInr <= 0) {
+                    setError("Loan amount must be greater than 0.");
+                    return;
+                }
+                if (!Number.isFinite(durationDays) || durationDays < 1) {
+                    setError("Duration (Days) must be at least 1 (0 is not allowed).");
+                    return;
+                }
+                if (!Number.isFinite(repaymentEveryDays) || repaymentEveryDays < 1) {
+                    setError("Repay Every (Days) must be at least 1 (0 is not allowed).");
+                    return;
+                }
+                if (
+                    model === "FIXED_RETURN" &&
+                    (!Number.isFinite(fixedTotalReturnInr) || fixedTotalReturnInr <= 0)
+                ) {
+                    setError("Total Return (₹) must be greater than 0.");
+                    return;
+                }
+            }
+        }
+
         const targetAgentId = session.role === "AGENT" ? session.agentId : agentId;
         const targetCell = session.role === "ADMIN" ? cellCode : session.cellCode;
 
@@ -134,13 +210,33 @@ function NewCustomerContent() {
             allocatedAgentId: targetAgentId,
             facePhotoDataUrl: facePhoto,
             idPhotoDataUrl: idPhoto,
+            witness: includeWitness
+                ? {
+                      fullName: witnessName,
+                      mobile: witnessMobile,
+                      aadhaarRaw: witnessAadhaar,
+                      address: witnessAddress,
+                      photoDataUrl: witnessPhoto,
+                      idPhotoDataUrl: witnessIdPhoto,
+                  }
+                : undefined,
             parentCustomerId: voidTargetId,
             initialLoan:
                 principalInr > 0 && !voidTargetId
                     ? {
                           principalInr,
-                          annualRatePct,
-                          tenureCount,
+                          annualRatePct: schedulePreview?.impliedAnnualRatePct ?? annualRatePct,
+                          tenureCount:
+                              schedulePreview?.totalInstallments ??
+                              computeInstallmentCountFromDays(
+                                  durationDays,
+                                  frequency,
+                                  repaymentEveryDays
+                              ),
+                          durationDays,
+                          repaymentEveryDays,
+                          fixedTotalReturnInr:
+                              model === "FIXED_RETURN" ? fixedTotalReturnInr : undefined,
                           frequency,
                           model,
                       }
@@ -343,6 +439,102 @@ function NewCustomerContent() {
                         />
                     </div>
 
+                    {/* Witness / Guarantor Section */}
+                    <div
+                        className={`space-y-3 rounded-2xl border p-4 ${
+                            isDark
+                                ? "border-white/10 bg-white/[0.03]"
+                                : "border-black/10 bg-[#f8f9fa]"
+                        }`}
+                    >
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                                <UserCheck className="h-4 w-4 text-[#1a73e8]" />
+                                <h3 className="text-xs font-semibold uppercase tracking-wide">
+                                    {t.witnessSectionTitle}
+                                </h3>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setIncludeWitness((v) => !v)}
+                                className={`rounded-full px-3 py-1 text-[11px] font-medium transition ${
+                                    includeWitness
+                                        ? "bg-[#1a73e8] text-white"
+                                        : isDark
+                                          ? "border border-white/15 bg-white/5 text-[#e8eaed]"
+                                          : "border border-black/15 bg-white text-[#202124]"
+                                }`}
+                            >
+                                {includeWitness ? "Witness Added ✓" : `+ ${t.addWitnessToggle}`}
+                            </button>
+                        </div>
+
+                        {includeWitness && (
+                            <div className="space-y-3 pt-1">
+                                <div className="grid gap-2.5 sm:grid-cols-2">
+                                    <input
+                                        type="text"
+                                        placeholder={t.witnessFullName}
+                                        value={witnessName}
+                                        onChange={(e) => setWitnessName(e.target.value)}
+                                        className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls}`}
+                                        required={includeWitness}
+                                    />
+                                    <input
+                                        type="tel"
+                                        placeholder={t.witnessMobile}
+                                        maxLength={15}
+                                        value={witnessMobile}
+                                        onChange={(e) => setWitnessMobile(e.target.value)}
+                                        className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls}`}
+                                        required={includeWitness}
+                                    />
+                                </div>
+
+                                <div className="grid gap-2.5 sm:grid-cols-2">
+                                    <input
+                                        type="text"
+                                        placeholder={t.witnessAadhaar}
+                                        maxLength={14}
+                                        value={witnessAadhaar}
+                                        onChange={(e) => setWitnessAadhaar(e.target.value)}
+                                        className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls}`}
+                                        required={includeWitness}
+                                    />
+                                    <input
+                                        type="text"
+                                        placeholder={t.witnessAddress}
+                                        value={witnessAddress}
+                                        onChange={(e) => setWitnessAddress(e.target.value)}
+                                        className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls}`}
+                                        required={includeWitness}
+                                    />
+                                </div>
+
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                    <PhotoCaptureInput
+                                        label={t.witnessPhoto}
+                                        value={witnessPhoto}
+                                        onChange={setWitnessPhoto}
+                                        captureMode="user"
+                                        isDark={isDark}
+                                        clickLabel={t.takePhoto}
+                                        uploadLabel={t.uploadPhoto}
+                                    />
+                                    <PhotoCaptureInput
+                                        label={t.witnessIdPhoto}
+                                        value={witnessIdPhoto}
+                                        onChange={setWitnessIdPhoto}
+                                        captureMode="environment"
+                                        isDark={isDark}
+                                        clickLabel={t.takePhoto}
+                                        uploadLabel={t.uploadPhoto}
+                                    />
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
                     {/* Loan & EMI */}
                     {!voidTargetId && (
                         <div
@@ -352,7 +544,7 @@ function NewCustomerContent() {
                                     : "border-black/10 bg-[#f8f9fa]"
                             }`}
                         >
-                            <div className="flex items-center justify-between">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
                                     <Calculator className="h-4 w-4 text-[#1a73e8]" />
                                     <h3 className="text-xs font-semibold uppercase tracking-wide">
@@ -362,16 +554,42 @@ function NewCustomerContent() {
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        setPrincipalInr(5000);
-                                        setAnnualRatePct(24);
+                                        setPrincipalStr("10000");
+                                        setDurationDaysStr("100");
+                                        setRepaymentEveryDaysStr("1");
+                                        setFixedTotalReturnStr("12000");
                                         setFrequency("DAILY");
-                                        setTenureCount(365);
-                                        setModel("FLAT");
+                                        setModel("FIXED_RETURN");
                                     }}
                                     className="text-[11px] font-medium text-[#1a73e8]"
                                 >
-                                    ₹5,000 / 365 Daily
+                                    ₹10,000 → ₹12,000 / 100 Days
                                 </button>
+                            </div>
+
+                            <div className="flex flex-wrap gap-1.5">
+                                {(
+                                    [
+                                        { id: "FIXED_RETURN", label: "Fixed Return (₹)" },
+                                        { id: "FLAT", label: "Flat Rate (%)" },
+                                        { id: "REDUCING", label: "Reducing EMI" },
+                                    ] as Array<{ id: InterestModel; label: string }>
+                                ).map((m) => (
+                                    <button
+                                        key={m.id}
+                                        type="button"
+                                        onClick={() => setModel(m.id)}
+                                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                                            model === m.id
+                                                ? "border-[#1a73e8] bg-[#1a73e8]/10 text-[#1a73e8]"
+                                                : isDark
+                                                  ? "border-white/10 text-[#9aa0a6]"
+                                                  : "border-black/10 text-[#5f6368]"
+                                        }`}
+                                    >
+                                        {m.label}
+                                    </button>
+                                ))}
                             </div>
 
                             <div className="grid gap-2.5 sm:grid-cols-4">
@@ -381,55 +599,72 @@ function NewCustomerContent() {
                                     </label>
                                     <input
                                         type="number"
-                                        min="0"
-                                        value={principalInr}
-                                        onChange={(e) => setPrincipalInr(Number(e.target.value))}
+                                        min="1"
+                                        step="any"
+                                        value={principalStr}
+                                        onChange={(e) => setPrincipalStr(e.target.value)}
                                         className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
                                     />
                                 </div>
                                 <div>
                                     <label className={`mb-1 block text-[11px] ${mutedCls}`}>
-                                        {t.interestRate}
-                                    </label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        step="0.5"
-                                        value={annualRatePct}
-                                        onChange={(e) => setAnnualRatePct(Number(e.target.value))}
-                                        className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
-                                    />
-                                </div>
-                                <div>
-                                    <label className={`mb-1 block text-[11px] ${mutedCls}`}>
-                                        {t.frequency}
-                                    </label>
-                                    <CashflowSelect
-                                        value={frequency}
-                                        isDark={isDark}
-                                        onChange={(v) => {
-                                            const f = v as RepaymentFrequency;
-                                            setFrequency(f);
-                                            if (f === "DAILY") setTenureCount(365);
-                                            if (f === "WEEKLY") setTenureCount(52);
-                                            if (f === "MONTHLY") setTenureCount(12);
-                                        }}
-                                        options={[
-                                            { value: "DAILY", label: t.freqDaily },
-                                            { value: "WEEKLY", label: t.freqWeekly },
-                                            { value: "MONTHLY", label: t.freqMonthly },
-                                        ]}
-                                    />
-                                </div>
-                                <div>
-                                    <label className={`mb-1 block text-[11px] ${mutedCls}`}>
-                                        {t.installmentsCount}
+                                        Duration (Days)
                                     </label>
                                     <input
                                         type="number"
                                         min="1"
-                                        value={tenureCount}
-                                        onChange={(e) => setTenureCount(Number(e.target.value))}
+                                        step="1"
+                                        value={durationDaysStr}
+                                        onChange={(e) => setDurationDaysStr(e.target.value)}
+                                        className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
+                                    />
+                                </div>
+                                {model === "FIXED_RETURN" ? (
+                                    <div>
+                                        <label className={`mb-1 block text-[11px] ${mutedCls}`}>
+                                            Total Return (₹)
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min="1"
+                                            step="any"
+                                            value={fixedTotalReturnStr}
+                                            onChange={(e) => setFixedTotalReturnStr(e.target.value)}
+                                            className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
+                                        />
+                                    </div>
+                                ) : (
+                                    <div>
+                                        <label className={`mb-1 block text-[11px] ${mutedCls}`}>
+                                            {t.interestRate}
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={annualRateStr}
+                                            onChange={(e) => setAnnualRateStr(e.target.value)}
+                                            className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
+                                        />
+                                    </div>
+                                )}
+                                <div>
+                                    <label className={`mb-1 block text-[11px] ${mutedCls}`}>
+                                        Repay Every (Days)
+                                    </label>
+                                    <input
+                                        type="number"
+                                        min="1"
+                                        step="1"
+                                        value={repaymentEveryDaysStr}
+                                        onChange={(e) => {
+                                            const v = e.target.value;
+                                            setRepaymentEveryDaysStr(v);
+                                            const num = Math.round(Number(v) || 1);
+                                            setFrequency(
+                                                num >= 28 ? "MONTHLY" : num === 7 ? "WEEKLY" : "DAILY"
+                                            );
+                                        }}
                                         className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
                                     />
                                 </div>

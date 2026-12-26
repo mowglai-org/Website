@@ -1,10 +1,13 @@
 export type RepaymentFrequency = "DAILY" | "WEEKLY" | "MONTHLY";
-export type InterestModel = "FLAT" | "REDUCING";
+export type InterestModel = "FIXED_RETURN" | "FLAT" | "REDUCING";
 
 export interface LoanCalculationInput {
     principalInr: number;
     annualRatePct: number;
     tenureCount: number;
+    durationDays?: number;
+    repaymentEveryDays?: number;
+    fixedTotalReturnInr?: number;
     frequency: RepaymentFrequency;
     model: InterestModel;
 }
@@ -17,6 +20,8 @@ export interface LoanCalculationResult {
     finalInstallmentPaise: number;
     totalInstallments: number;
     effectiveDays: number;
+    impliedAnnualRatePct: number;
+    flatReturnPct: number;
 }
 
 const PERIODS_PER_YEAR: Record<RepaymentFrequency, number> = {
@@ -31,12 +36,38 @@ const DAYS_PER_PERIOD: Record<RepaymentFrequency, number> = {
     MONTHLY: 30,
 };
 
+export function getRepaymentPeriodDays(
+    frequency: RepaymentFrequency,
+    repaymentEveryDays?: number
+): number {
+    if (typeof repaymentEveryDays === "number" && repaymentEveryDays >= 1) {
+        return Math.round(repaymentEveryDays);
+    }
+    return DAYS_PER_PERIOD[frequency];
+}
+
+export function computeInstallmentCountFromDays(
+    durationDays: number,
+    frequency: RepaymentFrequency,
+    repaymentEveryDays?: number
+): number {
+    const days = Math.max(1, Math.round(durationDays));
+    const interval = getRepaymentPeriodDays(frequency, repaymentEveryDays);
+    return Math.max(1, Math.ceil(days / interval));
+}
+
 export function calculateLoanSchedule(input: LoanCalculationInput): LoanCalculationResult {
     const principalPaise = Math.max(0, Math.round(input.principalInr * 100));
-    const n = Math.max(1, Math.floor(input.tenureCount));
+    const hasDays = typeof input.durationDays === "number" && input.durationDays > 0;
+    const periodDays = getRepaymentPeriodDays(input.frequency, input.repaymentEveryDays);
+    const effectiveDays = hasDays
+        ? Math.max(1, Math.round(input.durationDays!))
+        : Math.max(1, Math.floor(input.tenureCount)) * periodDays;
+    const n = hasDays
+        ? computeInstallmentCountFromDays(effectiveDays, input.frequency, input.repaymentEveryDays)
+        : Math.max(1, Math.floor(input.tenureCount));
     const rate = Math.max(0, input.annualRatePct);
-    const periodsPerYear = PERIODS_PER_YEAR[input.frequency];
-    const effectiveDays = n * DAYS_PER_PERIOD[input.frequency];
+    const periodsPerYear = 365 / periodDays;
 
     if (principalPaise === 0) {
         return {
@@ -47,14 +78,27 @@ export function calculateLoanSchedule(input: LoanCalculationInput): LoanCalculat
             finalInstallmentPaise: 0,
             totalInstallments: n,
             effectiveDays,
+            impliedAnnualRatePct: 0,
+            flatReturnPct: 0,
         };
     }
 
     let totalInterestPaise: number;
+    let totalPayablePaise: number;
 
-    if (input.model === "FLAT") {
-        // Exact flat interest pro-rated over periodsPerYear
-        totalInterestPaise = Math.round((principalPaise * (rate / 100) * n) / periodsPerYear);
+    if (input.model === "FIXED_RETURN") {
+        const fixedReturnPaise = Math.max(
+            0,
+            Math.round((input.fixedTotalReturnInr ?? input.principalInr) * 100)
+        );
+        totalPayablePaise = fixedReturnPaise;
+        totalInterestPaise = Math.max(0, totalPayablePaise - principalPaise);
+    } else if (input.model === "FLAT") {
+        // Exact flat interest pro-rated over effectiveDays / 365
+        totalInterestPaise = hasDays
+            ? Math.round(principalPaise * (rate / 100) * (effectiveDays / 365))
+            : Math.round((principalPaise * (rate / 100) * n) / periodsPerYear);
+        totalPayablePaise = principalPaise + totalInterestPaise;
     } else {
         // Reducing balance periodic EMI
         const r = rate / 100 / periodsPerYear;
@@ -66,11 +110,16 @@ export function calculateLoanSchedule(input: LoanCalculationInput): LoanCalculat
             const totalPayable = Math.round(exactEmi * n);
             totalInterestPaise = Math.max(0, totalPayable - principalPaise);
         }
+        totalPayablePaise = principalPaise + totalInterestPaise;
     }
 
-    const totalPayablePaise = principalPaise + totalInterestPaise;
     const installmentPaise = Math.floor(totalPayablePaise / n);
     const finalInstallmentPaise = totalPayablePaise - installmentPaise * (n - 1);
+    const flatReturnPct = Number(((totalInterestPaise / principalPaise) * 100).toFixed(2));
+    const impliedAnnualRatePct =
+        effectiveDays > 0
+            ? Number((((totalInterestPaise / principalPaise) * (365 / effectiveDays)) * 100).toFixed(2))
+            : 0;
 
     return {
         principalPaise,
@@ -80,6 +129,8 @@ export function calculateLoanSchedule(input: LoanCalculationInput): LoanCalculat
         finalInstallmentPaise,
         totalInstallments: n,
         effectiveDays,
+        impliedAnnualRatePct,
+        flatReturnPct,
     };
 }
 
@@ -97,6 +148,7 @@ export interface LoanBalanceInput {
     totalInstallments: number;
     collectedPaise: number;
     frequency: RepaymentFrequency;
+    repaymentEveryDays?: number;
     createdAt: string;
 }
 
@@ -149,12 +201,8 @@ export function computeLoanBalanceStatus(
     const createdMs = new Date(loan.createdAt).getTime();
     const nowMs = Date.now();
     const daysElapsed = Math.max(0, (nowMs - createdMs) / (1000 * 60 * 60 * 24));
-    const timeBasedPeriods =
-        loan.frequency === "DAILY"
-            ? Math.floor(daysElapsed) + 1
-            : loan.frequency === "WEEKLY"
-              ? Math.floor(daysElapsed / 7) + 1
-              : Math.floor(daysElapsed / 30) + 1;
+    const periodDays = getRepaymentPeriodDays(loan.frequency, loan.repaymentEveryDays);
+    const timeBasedPeriods = Math.floor(daysElapsed / periodDays) + 1;
 
     const elapsedPeriods = Math.min(
         loan.totalInstallments,
@@ -301,5 +349,138 @@ export function previewPaymentImpact(
         diffPaise: 0,
         nextDueAfterPaise: Math.min(remainingDebtAfterPaise, loan.installmentPaise),
         remainingDebtAfterPaise,
+    };
+}
+
+export type ReminderLevel = "ON_TRACK" | "DUE_TODAY" | "MISSED_ONCE" | "HOME_VISIT";
+export type ReminderColor = "green" | "orange" | "red";
+
+export interface LoanReminderStatus {
+    level: ReminderLevel;
+    color: ReminderColor;
+    label: string;
+    actionLabel: string;
+    missedCount: number;
+    dueToday: boolean;
+    paidToday: boolean;
+    nextDueDateIso: string;
+}
+
+export function toLocalDateIso(d: Date): string {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+}
+
+function startOfDayMs(dateInput: Date | string): number {
+    const d = typeof dateInput === "string" ? new Date(dateInput) : new Date(dateInput.getTime());
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+export function computeLoanReminderStatus(
+    loan: LoanBalanceInput & { status?: "ACTIVE" | "CLOSED" | "OVERDUE" },
+    transactions: Array<{
+        loanId: string;
+        txType: "DISBURSEMENT" | "COLLECTION";
+        recordedAt: string;
+    }>,
+    now: Date = new Date()
+): LoanReminderStatus {
+    const remainingDebtPaise = Math.max(0, loan.totalPayablePaise - loan.collectedPaise);
+    const todayIso = toLocalDateIso(now);
+
+    if (remainingDebtPaise <= 0 || loan.status === "CLOSED") {
+        return {
+            level: "ON_TRACK",
+            color: "green",
+            label: "Settled",
+            actionLabel: "Loan Closed",
+            missedCount: 0,
+            dueToday: false,
+            paidToday: true,
+            nextDueDateIso: todayIso,
+        };
+    }
+
+    const periodDays = getRepaymentPeriodDays(loan.frequency, loan.repaymentEveryDays);
+    const createdDayMs = startOfDayMs(loan.createdAt);
+    const todayDayMs = startOfDayMs(now);
+    const daysSinceStart = Math.max(0, Math.floor((todayDayMs - createdDayMs) / 86400000));
+
+    const collectionTxs = transactions.filter(
+        (tx) => tx.loanId === loan.id && tx.txType === "COLLECTION"
+    );
+    const paidToday = collectionTxs.some(
+        (tx) => toLocalDateIso(new Date(tx.recordedAt)) === todayIso
+    );
+
+    // Scheduled installments whose due date was strictly before today
+    const periodsBeforeToday = Math.min(
+        loan.totalInstallments,
+        Math.floor(daysSinceStart / periodDays)
+    );
+    const installmentsCovered =
+        loan.installmentPaise > 0 ? Math.floor(loan.collectedPaise / loan.installmentPaise) : 0;
+    const missedBeforeToday = Math.max(0, periodsBeforeToday - installmentsCovered);
+    const isScheduledToday = daysSinceStart % periodDays === 0;
+
+    // Calculate next due date ISO
+    const nextPeriodIdx = Math.min(loan.totalInstallments - 1, installmentsCovered);
+    const nextDueMs = createdDayMs + nextPeriodIdx * periodDays * 86400000;
+    const nextDueDateIso = toLocalDateIso(new Date(nextDueMs));
+
+    // 2+ missed dates -> RED (Home Visit Required)
+    if (missedBeforeToday >= 2) {
+        return {
+            level: "HOME_VISIT",
+            color: "red",
+            label: "Home Visit Required",
+            actionLabel: `Missed ${missedBeforeToday} dates — Agent Home Visit`,
+            missedCount: missedBeforeToday,
+            dueToday: true,
+            paidToday,
+            nextDueDateIso,
+        };
+    }
+
+    // 1 missed date -> ORANGE (Follow up)
+    if (missedBeforeToday === 1) {
+        return {
+            level: "MISSED_ONCE",
+            color: "orange",
+            label: "1 Missed Date",
+            actionLabel: "Missed 1 payment — Collect Today",
+            missedCount: 1,
+            dueToday: true,
+            paidToday,
+            nextDueDateIso,
+        };
+    }
+
+    // Due today -> ORANGE
+    if (isScheduledToday && !paidToday) {
+        return {
+            level: "DUE_TODAY",
+            color: "orange",
+            label: "Due Today",
+            actionLabel: "Payment Due Today",
+            missedCount: 0,
+            dueToday: true,
+            paidToday: false,
+            nextDueDateIso: todayIso,
+        };
+    }
+
+    // Paid on schedule -> GREEN
+    return {
+        level: "ON_TRACK",
+        color: "green",
+        label: paidToday ? "Paid Today" : "On Track",
+        actionLabel: paidToday ? "Collected Today" : "Up to Date",
+        missedCount: 0,
+        dueToday: false,
+        paidToday,
+        nextDueDateIso,
     };
 }
