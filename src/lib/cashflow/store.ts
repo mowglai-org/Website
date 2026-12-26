@@ -1,8 +1,22 @@
-import { InterestModel, RepaymentFrequency, calculateLoanSchedule } from "./math";
+import {
+    InterestModel,
+    RepaymentFrequency,
+    calculateLoanSchedule,
+    computeLoanBalanceStatus,
+    computeLoanReminderStatus,
+} from "./math";
 
 export type UserRole = "ADMIN" | "SUB_ADMIN" | "AGENT";
-export type ClientStatus = "ACTIVE" | "OVERDUE" | "SETTLED" | "SUPERSEDED";
+export type ClientStatus = "ACTIVE" | "OVERDUE" | "SETTLED" | "PAUSED" | "SUPERSEDED";
 export type TxType = "DISBURSEMENT" | "COLLECTION";
+
+export interface AccountLifecycleEvent {
+    id: string;
+    action: "CREATED" | "PAUSED" | "STOPPED" | "REJOINED";
+    note: string;
+    actorName: string;
+    at: string;
+}
 
 export interface MasterCell {
     id: string;
@@ -18,10 +32,21 @@ export interface AgentProfile {
     rmName: string;
 }
 
+export interface WitnessDetails {
+    fullName: string;
+    mobile: string;
+    aadhaarMasked: string;
+    aadhaarDigits?: string;
+    address: string;
+    photoDataUrl?: string;
+    idPhotoDataUrl?: string;
+}
+
 export interface CashflowCustomer {
     customerId: string; // Immutable: ML-YYYY-CELL-SEQ
     fullName: string; // Immutable
     aadhaarMasked: string; // Immutable: XXXX-XXXX-1234
+    aadhaarDigits?: string; // Searchable 12-digit Aadhaar
     aadhaarDigitsHash: string; // Immutable duplicate guard
     email: string; // Immutable
     address: string; // Immutable full formatted address
@@ -31,10 +56,14 @@ export interface CashflowCustomer {
     pincode?: string;
     facePhotoDataUrl?: string; // Customer live photo / face image
     idPhotoDataUrl?: string; // Aadhaar / Govt ID image
+    witness?: WitnessDetails; // Optional witness / guarantor KYC details
     cellCode: string;
     rmName: string;
     allocatedAgentId: string;
     clientStatus: ClientStatus;
+    pausedAt?: string;
+    rejoinedAt?: string;
+    lifecycleHistory?: AccountLifecycleEvent[];
     supersededById?: string;
     parentCustomerId?: string;
     createdAt: string;
@@ -127,14 +156,39 @@ export function hashPassword(password: string): string {
     return simpleHash(`mowglai_cf_salt_v1::${password}`);
 }
 
+export function hashAadhaarDigits(raw: string): string {
+    return simpleHash(raw.replace(/\D/g, ""));
+}
+
+const DEFAULT_AGENTS: AgentProfile[] = [
+    {
+        id: "agent-demo-1",
+        name: "Demo Field Agent",
+        cellCode: "MAIN-01",
+        rmName: "Owner Admin",
+    },
+];
+
 const DEFAULT_USERS: UserAccount[] = [
     {
-        id: "usr-admin-1",
-        username: "admin",
-        passwordHash: hashPassword("admin123"),
+        id: "usr-admin-owner",
+        username: "owner.cashflow",
+        passwordHash: hashPassword("CashFlow@2026"),
         fullName: "Owner Admin",
         role: "ADMIN",
         cellCode: "MAIN-01",
+        active: true,
+        createdAt: "2026-01-01T09:00:00.000Z",
+        createdBy: "SYSTEM",
+    },
+    {
+        id: "usr-agent-demo",
+        username: "demo.agent",
+        passwordHash: hashPassword("Agent@2026"),
+        fullName: "Demo Field Agent",
+        role: "AGENT",
+        cellCode: "MAIN-01",
+        agentId: "agent-demo-1",
         active: true,
         createdAt: "2026-01-01T09:00:00.000Z",
         createdBy: "SYSTEM",
@@ -157,7 +211,7 @@ const DEFAULT_STATE: CashflowState = (() => {
         cells: [
             { id: "cell-1", code: "MAIN-01", name: "Main Branch", subAdminName: "Owner Admin" },
         ],
-        agents: [],
+        agents: DEFAULT_AGENTS,
         customers: [],
         loans: [],
         transactions: [],
@@ -182,14 +236,37 @@ export function loadCashflowState(): CashflowState {
             return DEFAULT_STATE;
         }
         const parsed = JSON.parse(raw) as Partial<CashflowState>;
-        return {
+        const existingUsers = parsed.users && parsed.users.length > 0 ? [...parsed.users] : [];
+        const existingAgents = parsed.agents ? [...parsed.agents] : [];
+
+        // Ensure the new default Owner Admin and Demo Agent accounts exist
+        let mutated = false;
+        for (const defUser of DEFAULT_USERS) {
+            if (!existingUsers.some((u) => u.username.toLowerCase() === defUser.username.toLowerCase())) {
+                existingUsers.push(defUser);
+                mutated = true;
+            }
+        }
+        for (const defAgent of DEFAULT_AGENTS) {
+            if (!existingAgents.some((a) => a.id === defAgent.id)) {
+                existingAgents.push(defAgent);
+                mutated = true;
+            }
+        }
+
+        const merged: CashflowState = {
             ...DEFAULT_STATE,
             ...parsed,
-            users: parsed.users && parsed.users.length > 0 ? parsed.users : DEFAULT_USERS,
+            agents: existingAgents,
+            users: existingUsers,
             notifications: parsed.notifications ?? [],
             pendingSyncCount: parsed.pendingSyncCount ?? 0,
             lastSyncedAt: parsed.lastSyncedAt ?? new Date().toISOString(),
         };
+        if (mutated) {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        }
+        return merged;
     } catch {
         return DEFAULT_STATE;
     }
@@ -469,6 +546,14 @@ export function createImmutableCustomer(
         allocatedAgentId: string;
         facePhotoDataUrl?: string;
         idPhotoDataUrl?: string;
+        witness?: {
+            fullName: string;
+            mobile: string;
+            aadhaarRaw: string;
+            address: string;
+            photoDataUrl?: string;
+            idPhotoDataUrl?: string;
+        };
         parentCustomerId?: string;
         initialLoan?: {
             principalInr: number;
@@ -534,10 +619,35 @@ export function createImmutableCustomer(
                   .replace(", - ", " - ")
             : input.address.trim();
 
+    let witnessDetails: WitnessDetails | undefined;
+    if (input.witness && input.witness.fullName.trim()) {
+        const wDigits = input.witness.aadhaarRaw.replace(/\D/g, "");
+        if (!validateAadhaar(wDigits)) {
+            return { ok: false, error: "Witness Aadhaar must be exactly 12 digits." };
+        }
+        const wMobile = input.witness.mobile.replace(/\D/g, "");
+        if (wMobile.length < 10) {
+            return { ok: false, error: "Witness mobile number must be at least 10 digits." };
+        }
+        if (!input.witness.address.trim()) {
+            return { ok: false, error: "Please enter Witness address." };
+        }
+        witnessDetails = {
+            fullName: input.witness.fullName.trim(),
+            mobile: input.witness.mobile.trim(),
+            aadhaarMasked: maskAadhaar(wDigits),
+            aadhaarDigits: wDigits,
+            address: input.witness.address.trim(),
+            photoDataUrl: input.witness.photoDataUrl,
+            idPhotoDataUrl: input.witness.idPhotoDataUrl,
+        };
+    }
+
     const newCustomer: CashflowCustomer = {
         customerId,
         fullName: input.fullName.trim(),
         aadhaarMasked: maskAadhaar(digits),
+        aadhaarDigits: digits,
         aadhaarDigitsHash: hash,
         email: input.email.trim(),
         address: formattedAddress,
@@ -547,6 +657,7 @@ export function createImmutableCustomer(
         pincode: input.pincode?.trim(),
         facePhotoDataUrl: input.facePhotoDataUrl,
         idPhotoDataUrl: input.idPhotoDataUrl,
+        witness: witnessDetails,
         cellCode: input.cellCode,
         rmName: input.rmName.trim(),
         allocatedAgentId: input.allocatedAgentId,
@@ -705,9 +816,125 @@ export function createLoanAndDisburse(
 
     const nextState: CashflowState = {
         ...state,
+        customers: state.customers.map((c) =>
+            c.customerId === input.customerId && (c.clientStatus === "PAUSED" || c.clientStatus === "SETTLED")
+                ? {
+                      ...c,
+                      clientStatus: "ACTIVE" as ClientStatus,
+                      rejoinedAt: now,
+                      lifecycleHistory: [
+                          {
+                              id: `lc-${Date.now()}`,
+                              action: "REJOINED" as const,
+                              note: `Rejoined with new loan ₹${input.principalInr}`,
+                              actorName: agent?.name || "Admin",
+                              at: now,
+                          },
+                          ...(c.lifecycleHistory ?? []),
+                      ],
+                  }
+                : c
+        ),
         loans: [loan, ...state.loans],
         transactions: [tx, ...state.transactions],
         notifications: [notif, ...state.notifications].slice(0, 80),
+        pendingSyncCount: isBrowserOffline() ? state.pendingSyncCount + 1 : 0,
+        lastSyncedAt: isBrowserOffline() ? state.lastSyncedAt : now,
+    };
+    saveCashflowState(nextState);
+    return nextState;
+}
+
+/**
+ * Pauses or stops a customer's account (e.g. after full repayment) while
+ * preserving 100% of their KYC details, witness details, loans, and payment logs
+ * so they remain searchable forever and can rejoin anytime later.
+ */
+export function pauseOrStopCustomerAccount(
+    state: CashflowState,
+    input: {
+        customerId: string;
+        actorName: string;
+        reason?: string;
+    }
+): CashflowState {
+    const customer = state.customers.find((c) => c.customerId === input.customerId);
+    if (!customer || customer.clientStatus === "SUPERSEDED") return state;
+
+    const now = new Date().toISOString();
+    const hasOpenLoan = state.loans.some(
+        (l) => l.customerId === input.customerId && l.status !== "CLOSED"
+    );
+    const action: "PAUSED" | "STOPPED" = hasOpenLoan ? "PAUSED" : "STOPPED";
+    const note =
+        input.reason?.trim() ||
+        (hasOpenLoan
+            ? "Account paused — history & details preserved"
+            : "Loan completed & account stopped — details & history archived for future rejoin");
+
+    const event: AccountLifecycleEvent = {
+        id: `lc-${Date.now()}`,
+        action,
+        note,
+        actorName: input.actorName,
+        at: now,
+    };
+
+    const nextState: CashflowState = {
+        ...state,
+        customers: state.customers.map((c) =>
+            c.customerId === input.customerId
+                ? {
+                      ...c,
+                      clientStatus: "PAUSED" as ClientStatus,
+                      pausedAt: now,
+                      lifecycleHistory: [event, ...(c.lifecycleHistory ?? [])],
+                  }
+                : c
+        ),
+        pendingSyncCount: isBrowserOffline() ? state.pendingSyncCount + 1 : 0,
+        lastSyncedAt: isBrowserOffline() ? state.lastSyncedAt : now,
+    };
+    saveCashflowState(nextState);
+    return nextState;
+}
+
+/**
+ * Reactivates a previously paused or settled customer account (e.g. returning after a year)
+ * under their same permanent Customer ID, keeping all prior loans and payment history intact.
+ */
+export function rejoinCustomerAccount(
+    state: CashflowState,
+    input: {
+        customerId: string;
+        actorName: string;
+        note?: string;
+    }
+): CashflowState {
+    const customer = state.customers.find((c) => c.customerId === input.customerId);
+    if (!customer || customer.clientStatus === "SUPERSEDED") return state;
+
+    const now = new Date().toISOString();
+    const event: AccountLifecycleEvent = {
+        id: `lc-${Date.now()}`,
+        action: "REJOINED",
+        note: input.note?.trim() || "Customer rejoined — account reactivated with full history",
+        actorName: input.actorName,
+        at: now,
+    };
+
+    const nextState: CashflowState = {
+        ...state,
+        customers: state.customers.map((c) =>
+            c.customerId === input.customerId
+                ? {
+                      ...c,
+                      clientStatus: "ACTIVE" as ClientStatus,
+                      rejoinedAt: now,
+                      lifecycleHistory: [event, ...(c.lifecycleHistory ?? [])],
+                  }
+                : c
+        ),
         pendingSyncCount: isBrowserOffline() ? state.pendingSyncCount + 1 : 0,
         lastSyncedAt: isBrowserOffline() ? state.lastSyncedAt : now,
     };
@@ -823,6 +1050,201 @@ export function exportCashflowExcelCsv(state: CashflowState): void {
     const a = document.createElement("a");
     a.href = url;
     a.download = `cashflow-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+}
+
+function xmlEscape(v: string | number): string {
+    return String(v ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&apos;");
+}
+
+function buildExcelRow(cells: Array<{ value: string | number; type?: "String" | "Number" }>, styleId?: string): string {
+    const cellXml = cells
+        .map((c) => {
+            const t = c.type ?? "String";
+            const styleAttr = styleId ? ` ss:StyleID="${styleId}"` : "";
+            return `<Cell${styleAttr}><Data ss:Type="${t}">${xmlEscape(c.value)}</Data></Cell>`;
+        })
+        .join("");
+    return `<Row>${cellXml}</Row>`;
+}
+
+/**
+ * Exports all customers' complete cash, loan, balance, reminder, and witness details
+ * (plus all cash transactions on Sheet 2) as a multi-sheet Microsoft Excel (.xls) workbook.
+ */
+export function exportCustomersLoanExcel(
+    state: CashflowState,
+    scopedCustomers?: CashflowCustomer[]
+): void {
+    const customers = scopedCustomers ?? state.customers;
+    const customerIdSet = new Set(customers.map((c) => c.customerId));
+
+    const summaryHeaders = [
+        "Customer ID",
+        "Customer Name",
+        "Aadhaar",
+        "Email",
+        "Address",
+        "Branch / Cell",
+        "RM Name",
+        "Assigned Agent",
+        "Client Status",
+        "Witness Name",
+        "Witness Mobile",
+        "Witness Aadhaar",
+        "Witness Address",
+        "Loan Principal (INR)",
+        "Total Interest (INR)",
+        "Total Payable (INR)",
+        "Installment / EMI (INR)",
+        "Frequency",
+        "Duration (Days)",
+        "Total Collected (INR)",
+        "Remaining Debt (INR)",
+        "Advance Credit (INR)",
+        "Pending Shortfall (INR)",
+        "Next Due Amount (INR)",
+        "Next Due Date",
+        "Missed Installments",
+        "Reminder Status",
+        "Created Date",
+    ];
+
+    const summaryRows: string[] = [
+        buildExcelRow(
+            summaryHeaders.map((h) => ({ value: h, type: "String" })),
+            "Header"
+        ),
+    ];
+
+    for (const c of customers) {
+        const agentName = state.agents.find((a) => a.id === c.allocatedAgentId)?.name || "—";
+        const custLoans = state.loans.filter((l) => l.customerId === c.customerId);
+        const rowsToEmit = custLoans.length > 0 ? custLoans : [null];
+
+        for (const loan of rowsToEmit) {
+            const bal = loan ? computeLoanBalanceStatus(loan, state.transactions) : null;
+            const rem = loan ? computeLoanReminderStatus(loan, state.transactions) : null;
+
+            summaryRows.push(
+                buildExcelRow([
+                    { value: c.customerId },
+                    { value: c.fullName },
+                    { value: c.aadhaarMasked },
+                    { value: c.email },
+                    { value: c.address },
+                    { value: c.cellCode },
+                    { value: c.rmName },
+                    { value: agentName },
+                    { value: c.clientStatus },
+                    { value: c.witness?.fullName || "—" },
+                    { value: c.witness?.mobile || "—" },
+                    { value: c.witness?.aadhaarMasked || "—" },
+                    { value: c.witness?.address || "—" },
+                    { value: loan ? Number((loan.principalPaise / 100).toFixed(2)) : 0, type: "Number" },
+                    { value: loan ? Number((loan.totalInterestPaise / 100).toFixed(2)) : 0, type: "Number" },
+                    { value: loan ? Number((loan.totalPayablePaise / 100).toFixed(2)) : 0, type: "Number" },
+                    { value: loan ? Number((loan.installmentPaise / 100).toFixed(2)) : 0, type: "Number" },
+                    {
+                        value: loan
+                            ? loan.repaymentEveryDays
+                                ? `Every ${loan.repaymentEveryDays}d (${loan.frequency})`
+                                : loan.frequency
+                            : "NO LOAN",
+                    },
+                    { value: loan?.durationDays ?? 0, type: "Number" },
+                    { value: loan ? Number((loan.collectedPaise / 100).toFixed(2)) : 0, type: "Number" },
+                    { value: bal ? Number((bal.remainingDebtPaise / 100).toFixed(2)) : 0, type: "Number" },
+                    { value: bal ? Number((bal.advancePaise / 100).toFixed(2)) : 0, type: "Number" },
+                    { value: bal ? Number((bal.carryForwardDuePaise / 100).toFixed(2)) : 0, type: "Number" },
+                    { value: bal ? Number((bal.nextInstallmentDuePaise / 100).toFixed(2)) : 0, type: "Number" },
+                    { value: rem?.nextDueDateIso || "—" },
+                    { value: rem?.missedCount ?? 0, type: "Number" },
+                    { value: rem?.label || (loan ? loan.status : "NO LOAN") },
+                    { value: c.createdAt.slice(0, 10) },
+                ])
+            );
+        }
+    }
+
+    const txHeaders = [
+        "Tx ID",
+        "Date & Time",
+        "Customer ID",
+        "Customer Name",
+        "Branch / Cell",
+        "Agent",
+        "Type",
+        "Amount (INR)",
+        "Note",
+    ];
+    const txRows: string[] = [
+        buildExcelRow(
+            txHeaders.map((h) => ({ value: h, type: "String" })),
+            "Header"
+        ),
+    ];
+
+    for (const tx of state.transactions) {
+        if (!customerIdSet.has(tx.customerId)) continue;
+        const cust = customers.find((c) => c.customerId === tx.customerId);
+        txRows.push(
+            buildExcelRow([
+                { value: tx.id },
+                { value: new Date(tx.recordedAt).toLocaleString("en-IN") },
+                { value: tx.customerId },
+                { value: cust?.fullName || "" },
+                { value: tx.cellCode },
+                { value: tx.agentName },
+                { value: tx.txType },
+                { value: Number((tx.amountPaise / 100).toFixed(2)), type: "Number" },
+                { value: tx.note },
+            ])
+        );
+    }
+
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Styles>
+  <Style ss:ID="Default" ss:Name="Normal">
+   <Font ss:FontName="Calibri" ss:Size="11"/>
+  </Style>
+  <Style ss:ID="Header">
+   <Font ss:FontName="Calibri" ss:Size="11" ss:Bold="1" ss:Color="#FFFFFF"/>
+   <Interior ss:Color="#1A73E8" ss:Pattern="Solid"/>
+  </Style>
+ </Styles>
+ <Worksheet ss:Name="Customers &amp; Loans">
+  <Table>
+   ${summaryRows.join("\n   ")}
+  </Table>
+ </Worksheet>
+ <Worksheet ss:Name="Cash Transactions">
+  <Table>
+   ${txRows.join("\n   ")}
+  </Table>
+ </Worksheet>
+</Workbook>`;
+
+    const blob = new Blob([workbookXml], {
+        type: "application/vnd.ms-excel;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `cashflow-customers-loans-${new Date().toISOString().slice(0, 10)}.xls`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

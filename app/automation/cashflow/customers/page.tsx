@@ -1,7 +1,16 @@
 "use client";
 
+import { useMemo, useState } from "react";
 import Link from "next/link";
-import { ChevronRight, Plus, ShieldAlert } from "lucide-react";
+import {
+    ChevronRight,
+    FileSpreadsheet,
+    Plus,
+    Search,
+    ShieldAlert,
+    UserCheck,
+    X,
+} from "lucide-react";
 import { CashflowShell } from "@/components/cashflow/CashflowShell";
 import { ReminderBadge } from "@/components/cashflow/ReminderBadge";
 import { reminderNameClasses, reminderRowClasses } from "@/lib/cashflow/reminderStyles";
@@ -11,13 +20,49 @@ import {
     computeLoanReminderStatus,
     formatInrFromPaise,
 } from "@/lib/cashflow/math";
+import { exportCustomersLoanExcel, hashAadhaarDigits } from "@/lib/cashflow/store";
 import { useCashflowApp } from "@/lib/cashflow/useCashflowApp";
 
 export default function CashflowCustomersPage() {
     const { state, session, updateSession, ready } = useCashflowApp();
+    const [searchQuery, setSearchQuery] = useState("");
+    const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "ARCHIVED">("ALL");
 
     const t = COPY[session.lang];
     const isDark = session.theme === "dark";
+
+    const visibleCustomers = useMemo(() => {
+        if (!state) return [];
+        return state.customers.filter((c) => {
+            if (session.role === "AGENT") return c.allocatedAgentId === session.agentId;
+            if (session.role === "SUB_ADMIN") return c.cellCode === session.cellCode;
+            return true;
+        });
+    }, [state, session.role, session.agentId, session.cellCode]);
+
+    const filteredCustomers = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        const qDigits = q.replace(/\D/g, "");
+        const qHash = qDigits.length === 12 ? hashAadhaarDigits(qDigits) : null;
+
+        return visibleCustomers.filter((c) => {
+            if (statusFilter === "ACTIVE" && (c.clientStatus === "PAUSED" || c.clientStatus === "SETTLED" || c.clientStatus === "SUPERSEDED")) {
+                return false;
+            }
+            if (statusFilter === "ARCHIVED" && c.clientStatus !== "PAUSED" && c.clientStatus !== "SETTLED") {
+                return false;
+            }
+            if (!q) return true;
+            if (c.fullName.toLowerCase().includes(q)) return true;
+            if (c.customerId.toLowerCase().includes(q)) return true;
+            if (c.aadhaarMasked.toLowerCase().includes(q)) return true;
+            if (qDigits && c.aadhaarDigits && c.aadhaarDigits.includes(qDigits)) return true;
+            if (qHash && c.aadhaarDigitsHash === qHash) return true;
+            if (c.witness?.fullName.toLowerCase().includes(q)) return true;
+            if (qDigits && c.witness?.mobile.replace(/\D/g, "").includes(qDigits)) return true;
+            return false;
+        });
+    }, [visibleCustomers, searchQuery, statusFilter]);
 
     if (!ready || !state) {
         return (
@@ -27,34 +72,97 @@ export default function CashflowCustomersPage() {
         );
     }
 
-    const visibleCustomers = state.customers.filter((c) => {
-        if (session.role === "AGENT") return c.allocatedAgentId === session.agentId;
-        if (session.role === "SUB_ADMIN") return c.cellCode === session.cellCode;
-        return true;
-    });
-
     const cardCls = isDark
         ? "border-white/10 bg-[#18191c]/85 backdrop-blur-xl"
         : "border-black/[0.08] bg-white/90 backdrop-blur-xl";
+    const inputCls = isDark
+        ? "border-white/10 bg-white/[0.05] text-[#e8eaed] placeholder:text-[#9aa0a6]"
+        : "border-black/10 bg-white text-[#202124] placeholder:text-[#5f6368]";
     const mutedCls = isDark ? "text-[#9aa0a6]" : "text-[#5f6368]";
 
     return (
         <CashflowShell session={session} onUpdateSession={updateSession} activeTab="customers">
-            <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h1 className="text-xl font-semibold sm:text-2xl">{t.customersTitle}</h1>
                     <p className={`mt-0.5 text-sm ${mutedCls}`}>{t.customersSubtitle}</p>
                 </div>
 
-                {session.role !== "AGENT" && (
-                    <Link
-                        href="/automation/cashflow/customers/new"
-                        className="inline-flex items-center gap-1.5 rounded-full bg-[#1a73e8] px-4 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-[#1765cc]"
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() => exportCustomersLoanExcel(state, filteredCustomers)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-medium shadow-sm transition ${
+                            isDark
+                                ? "border-[#81c995]/40 bg-[#81c995]/15 text-[#81c995] hover:bg-[#81c995]/25"
+                                : "border-[#1e8e3e]/30 bg-[#e6f4ea] text-[#137333] hover:bg-[#ceead6]"
+                        }`}
                     >
-                        <Plus className="h-4 w-4" />
-                        {t.addCustomer}
-                    </Link>
-                )}
+                        <FileSpreadsheet className="h-4 w-4" />
+                        {t.exportExcelBtn}
+                    </button>
+
+                    {session.role !== "AGENT" && (
+                        <Link
+                            href="/automation/cashflow/customers/new"
+                            className="inline-flex items-center gap-1.5 rounded-full bg-[#1a73e8] px-4 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-[#1765cc]"
+                        >
+                            <Plus className="h-4 w-4" />
+                            {t.addCustomer}
+                        </Link>
+                    )}
+                </div>
+            </div>
+
+            {/* Instant Search by Customer Name, Aadhaar Number, or Customer ID (includes Paused / Settled past accounts) */}
+            <div className="mb-4 space-y-2.5">
+                <div className="relative">
+                    <Search
+                        className={`pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 ${mutedCls}`}
+                    />
+                    <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder={t.searchCustomersPlaceholder}
+                        className={`w-full rounded-2xl border py-3 pl-10 pr-10 text-sm outline-none transition focus:border-[#1a73e8] ${inputCls}`}
+                    />
+                    {searchQuery && (
+                        <button
+                            type="button"
+                            onClick={() => setSearchQuery("")}
+                            aria-label="Clear search"
+                            className={`absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1 transition hover:bg-black/10 ${mutedCls}`}
+                        >
+                            <X className="h-4 w-4" />
+                        </button>
+                    )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                        [
+                            { id: "ALL", label: t.filterAll },
+                            { id: "ACTIVE", label: t.filterActive },
+                            { id: "ARCHIVED", label: t.filterArchived },
+                        ] as const
+                    ).map((pill) => (
+                        <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setStatusFilter(pill.id)}
+                            className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                                statusFilter === pill.id
+                                    ? "bg-[#1a73e8] text-white"
+                                    : isDark
+                                      ? "border border-white/10 bg-white/[0.04] text-[#9aa0a6] hover:text-white"
+                                      : "border border-black/10 bg-white text-[#5f6368] hover:text-[#202124]"
+                            }`}
+                        >
+                            {pill.label}
+                        </button>
+                    ))}
+                </div>
             </div>
 
             <div className={`overflow-hidden rounded-2xl border ${cardCls}`}>
@@ -64,15 +172,20 @@ export default function CashflowCustomersPage() {
                     }`}
                 >
                     <h2 className="text-base font-semibold">
-                        {t.customerList} ({visibleCustomers.length})
+                        {t.customerList} ({filteredCustomers.length}
+                        {searchQuery.trim() ? ` / ${visibleCustomers.length}` : ""})
                     </h2>
                 </div>
 
                 <div className="divide-y divide-inherit">
-                    {visibleCustomers.length === 0 && (
-                        <p className={`p-8 text-center text-sm ${mutedCls}`}>{t.noLogsYet}</p>
+                    {filteredCustomers.length === 0 && (
+                        <p className={`p-8 text-center text-sm ${mutedCls}`}>
+                            {searchQuery.trim()
+                                ? `No customer found matching "${searchQuery.trim()}".`
+                                : t.noLogsYet}
+                        </p>
                     )}
-                    {visibleCustomers.map((c) => {
+                    {filteredCustomers.map((c) => {
                         const voided = c.clientStatus === "SUPERSEDED";
                         const custLoans = state.loans.filter((l) => l.customerId === c.customerId);
                         const activeLoan =
@@ -139,11 +252,37 @@ export default function CashflowCustomersPage() {
                                                     {c.customerId}
                                                 </span>
                                             </p>
-                                            {reminder && !voided && (
+                                            {reminder && !voided && c.clientStatus !== "PAUSED" && (
                                                 <ReminderBadge reminder={reminder} isDark={isDark} />
+                                            )}
+                                            {(c.clientStatus === "PAUSED" || c.clientStatus === "SETTLED") && (
+                                                <span
+                                                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                                        isDark
+                                                            ? "bg-[#fdd663]/15 text-[#fdd663]"
+                                                            : "bg-[#fef7e0] text-[#b06000]"
+                                                    }`}
+                                                >
+                                                    {c.clientStatus === "PAUSED"
+                                                        ? t.pausedStoppedBadge
+                                                        : "Settled • Can Rejoin"}
+                                                </span>
+                                            )}
+                                            {c.witness && (
+                                                <span
+                                                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                                        isDark
+                                                            ? "bg-white/10 text-[#e8eaed]"
+                                                            : "bg-black/[0.06] text-[#3c4043]"
+                                                    }`}
+                                                >
+                                                    <UserCheck className="h-3 w-3" />
+                                                    Witness: {c.witness.fullName}
+                                                </span>
                                             )}
                                         </div>
                                         <p className={`truncate text-xs ${mutedCls}`}>
+                                            {c.aadhaarMasked} •{" "}
                                             {c.city ? `${c.city}, ${c.stateName || ""}` : c.address} •{" "}
                                             {assignedAgent?.name || c.cellCode}
                                         </p>
