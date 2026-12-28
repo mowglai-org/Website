@@ -643,6 +643,12 @@ export function createImmutableCustomer(
         };
     }
 
+    const resolvedAgentId =
+        state.agents.find((a) => a.id === input.allocatedAgentId)?.id ||
+        state.agents.find((a) => a.cellCode === input.cellCode)?.id ||
+        state.agents[0]?.id ||
+        "agent-demo-1";
+
     const newCustomer: CashflowCustomer = {
         customerId,
         fullName: input.fullName.trim(),
@@ -658,9 +664,9 @@ export function createImmutableCustomer(
         facePhotoDataUrl: input.facePhotoDataUrl,
         idPhotoDataUrl: input.idPhotoDataUrl,
         witness: witnessDetails,
-        cellCode: input.cellCode,
-        rmName: input.rmName.trim(),
-        allocatedAgentId: input.allocatedAgentId,
+        cellCode: input.cellCode || state.cells[0]?.code || "MAIN-01",
+        rmName: input.rmName.trim() || "Owner Admin",
+        allocatedAgentId: resolvedAgentId,
         clientStatus: "ACTIVE",
         parentCustomerId: input.parentCustomerId,
         createdAt: now,
@@ -794,7 +800,7 @@ export function createLoanAndDisburse(
         customerId: input.customerId,
         agentId: input.agentId,
         agentName: agent?.name || "Agent",
-        cellCode: customer?.cellCode || "NCR-01",
+        cellCode: customer?.cellCode || state.cells[0]?.code || "MAIN-01",
         txType: "DISBURSEMENT",
         amountPaise: calc.principalPaise,
         note: `Disbursed ₹${input.principalInr} (${input.frequency} x ${input.tenureCount})`,
@@ -808,7 +814,7 @@ export function createLoanAndDisburse(
         detail: `₹${input.principalInr} (${input.frequency} × ${input.tenureCount}) by ${agent?.name || "Agent"}`,
         amountPaise: calc.principalPaise,
         customerId: input.customerId,
-        cellCode: customer?.cellCode || "NCR-01",
+        cellCode: customer?.cellCode || state.cells[0]?.code || "MAIN-01",
         actorName: agent?.name || "Agent",
         createdAt: now,
         read: false,
@@ -971,7 +977,7 @@ export function recordCashCollection(
         customerId: loan.customerId,
         agentId: input.agentId,
         agentName: agent?.name || "Agent",
-        cellCode: customer?.cellCode || "NCR-01",
+        cellCode: customer?.cellCode || state.cells[0]?.code || "MAIN-01",
         txType: "COLLECTION",
         amountPaise,
         note: input.note?.trim() || "Manual cash collection",
@@ -985,24 +991,27 @@ export function recordCashCollection(
         detail: `Collected by ${agent?.name || "Agent"} • ${tx.note}`,
         amountPaise,
         customerId: loan.customerId,
-        cellCode: customer?.cellCode || "NCR-01",
+        cellCode: customer?.cellCode || state.cells[0]?.code || "MAIN-01",
         actorName: agent?.name || "Agent",
         createdAt: now,
         read: false,
     };
 
+    const nextLoans = state.loans.map((l) =>
+        l.id === loan.id
+            ? { ...l, collectedPaise: newCollected, status: isSettled ? ("CLOSED" as const) : ("ACTIVE" as const) }
+            : l
+    );
+
     const nextState: CashflowState = {
         ...state,
-        loans: state.loans.map((l) =>
-            l.id === loan.id
-                ? { ...l, collectedPaise: newCollected, status: isSettled ? "CLOSED" : l.status }
-                : l
-        ),
-        customers: state.customers.map((c) =>
-            c.customerId === loan.customerId && isSettled
-                ? { ...c, clientStatus: "SETTLED" }
-                : c
-        ),
+        loans: nextLoans,
+        customers: state.customers.map((c) => {
+            if (c.customerId !== loan.customerId) return c;
+            if (isSettled) return { ...c, clientStatus: "SETTLED" as ClientStatus };
+            if (c.clientStatus === "OVERDUE") return { ...c, clientStatus: "ACTIVE" as ClientStatus };
+            return c;
+        }),
         transactions: [tx, ...state.transactions],
         notifications: [notif, ...state.notifications].slice(0, 80),
         pendingSyncCount: isBrowserOffline() ? state.pendingSyncCount + 1 : 0,

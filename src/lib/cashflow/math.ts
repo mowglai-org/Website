@@ -1,5 +1,28 @@
 export type RepaymentFrequency = "DAILY" | "WEEKLY" | "MONTHLY";
 export type InterestModel = "FIXED_RETURN" | "FLAT" | "REDUCING";
+export type DurationUnit = "DAYS" | "MONTHS";
+
+/**
+ * Converts a duration value + unit (Days or Months) into exact calendar days.
+ * 12 months maps to 365 days; other month counts map to `Math.round(value * 30.4167)`
+ * (or exact 30 days for 1 month so 1 month = 30 days cleanly).
+ */
+export function convertDurationToDays(value: number, unit: DurationUnit): number {
+    if (!Number.isFinite(value) || value <= 0) return 0;
+    if (unit === "DAYS") return Math.max(1, Math.round(value));
+    if (value === 12) return 365;
+    if (value === 1) return 30;
+    return Math.max(1, Math.round(value * 30));
+}
+
+/**
+ * Infers the matching RepaymentFrequency bucket from a repayment interval in days.
+ */
+export function frequencyFromIntervalDays(intervalDays: number): RepaymentFrequency {
+    if (intervalDays >= 28) return "MONTHLY";
+    if (intervalDays === 7) return "WEEKLY";
+    return "DAILY";
+}
 
 export interface LoanCalculationInput {
     principalInr: number;

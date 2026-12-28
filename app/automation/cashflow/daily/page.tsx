@@ -58,20 +58,18 @@ function CashflowDailyContent() {
     const activeLoans = useMemo(() => {
         if (!state) return [];
         const openLoans = state.loans.filter((l) => l.status !== "CLOSED");
-        if (session.role === "AGENT") {
-            const myCustIds = new Set(
-                state.customers
-                    .filter(
-                        (c) =>
-                            c.allocatedAgentId === session.agentId &&
-                            c.clientStatus !== "SUPERSEDED"
-                    )
-                    .map((c) => c.customerId)
-            );
-            return openLoans.filter((l) => myCustIds.has(l.customerId));
-        }
-        return openLoans;
-    }, [state, session.role, session.agentId]);
+        const allowedCustIds = new Set(
+            state.customers
+                .filter((c) => {
+                    if (c.clientStatus === "SUPERSEDED" || c.clientStatus === "PAUSED") return false;
+                    if (session.role === "AGENT") return c.allocatedAgentId === session.agentId;
+                    if (session.role === "SUB_ADMIN") return c.cellCode === session.cellCode;
+                    return true;
+                })
+                .map((c) => c.customerId)
+        );
+        return openLoans.filter((l) => allowedCustIds.has(l.customerId));
+    }, [state, session.role, session.agentId, session.cellCode]);
 
     useEffect(() => {
         if (state && activeLoans.length > 0 && !loanId) {
@@ -299,7 +297,7 @@ function CashflowDailyContent() {
     const scopedActiveLoans = state.loans.filter((l) => {
         if (l.status === "CLOSED") return false;
         const cust = state.customers.find((c) => c.customerId === l.customerId);
-        if (!cust || cust.clientStatus === "SUPERSEDED") return false;
+        if (!cust || cust.clientStatus === "SUPERSEDED" || cust.clientStatus === "PAUSED") return false;
         if (session.role === "AGENT") return cust.allocatedAgentId === session.agentId;
         if (session.role === "SUB_ADMIN") return cust.cellCode === session.cellCode;
         return true;
@@ -338,6 +336,18 @@ function CashflowDailyContent() {
             note: autoNote,
         });
         setState(next);
+        const updatedLoan = next.loans.find((l) => l.id === loanId);
+        if (updatedLoan && updatedLoan.status !== "CLOSED") {
+            const nextBal = computeLoanBalanceStatus(updatedLoan, next.transactions);
+            const nextSug =
+                nextBal.nextInstallmentDuePaise > 0
+                    ? nextBal.nextInstallmentDuePaise
+                    : updatedLoan.installmentPaise;
+            setAmountInr((nextSug / 100).toFixed(2));
+        } else {
+            setLoanId("");
+            setAmountInr("");
+        }
         setSavedMsg(`+ ₹${amt.toFixed(2)}`);
         setTimeout(() => setSavedMsg(null), 2500);
     };

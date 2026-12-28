@@ -18,7 +18,7 @@ export default function CashflowAgentsPage() {
     const [username, setUsername] = useState("");
     const [password, setPassword] = useState("");
     const [accountRole, setAccountRole] = useState<"AGENT" | "SUB_ADMIN">("AGENT");
-    const [cellCode, setCellCode] = useState(session.cellCode || "NCR-01");
+    const [cellCode, setCellCode] = useState(session.cellCode || "MAIN-01");
     const [selectedCustomers, setSelectedCustomers] = useState<string[]>([]);
     const [createdCreds, setCreatedCreds] = useState<{ username: string; password: string } | null>(
         null
@@ -107,7 +107,7 @@ export default function CashflowAgentsPage() {
         e.preventDefault();
         setError(null);
         setPassMsg(null);
-        const res = changeUserPassword(state, session.username || "admin", curPass, newPass);
+        const res = changeUserPassword(state, session.username || "owner.cashflow", curPass, newPass);
         if (!res.ok) {
             setError(res.error);
             return;

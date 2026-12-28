@@ -20,11 +20,10 @@ import {
     Wallet,
 } from "lucide-react";
 import { CashflowShell } from "@/components/cashflow/CashflowShell";
+import { LoanCalculatorFields } from "@/components/cashflow/LoanCalculatorFields";
+import { EMPTY_LOAN_DRAFT, LoanDraftState, evaluateLoanDraft } from "@/lib/cashflow/loanDraft";
 import { COPY } from "@/lib/cashflow/i18n";
 import {
-    InterestModel,
-    RepaymentFrequency,
-    computeInstallmentCountFromDays,
     computeLoanBalanceStatus,
     formatInrFromPaise,
     previewPaymentImpact,
@@ -44,11 +43,9 @@ function CustomerProfileContent() {
     const [payNote, setPayNote] = useState("");
     const [savedMsg, setSavedMsg] = useState<string | null>(null);
     const [rejoinOpen, setRejoinOpen] = useState(false);
-    const [newPrincipal, setNewPrincipal] = useState("");
-    const [newDays, setNewDays] = useState("");
-    const [newReturnInr, setNewReturnInr] = useState("");
-    const [newEveryDays, setNewEveryDays] = useState("1");
+    const [rejoinDraft, setRejoinDraft] = useState<LoanDraftState>(EMPTY_LOAN_DRAFT);
     const [rejoinError, setRejoinError] = useState<string | null>(null);
+    const evaluatedRejoin = useMemo(() => evaluateLoanDraft(rejoinDraft), [rejoinDraft]);
 
     const t = COPY[session.lang];
     const isDark = session.theme === "dark";
@@ -205,6 +202,17 @@ function CustomerProfileContent() {
         });
         setState(next);
         setPayNote("");
+        const updatedLoan = next.loans.find((l) => l.id === primaryLoan.id);
+        if (updatedLoan && updatedLoan.status !== "CLOSED") {
+            const nextBal = computeLoanBalanceStatus(updatedLoan, next.transactions);
+            const nextSug =
+                nextBal.nextInstallmentDuePaise > 0
+                    ? nextBal.nextInstallmentDuePaise
+                    : updatedLoan.installmentPaise;
+            setPayAmount((nextSug / 100).toFixed(2));
+        } else {
+            setPayAmount("");
+        }
         setSavedMsg(`+ ₹${amt.toFixed(2)}`);
         setTimeout(() => setSavedMsg(null), 3000);
     };
@@ -374,94 +382,52 @@ function CustomerProfileContent() {
                         onSubmit={(e) => {
                             e.preventDefault();
                             setRejoinError(null);
-                            const p = Number(newPrincipal);
-                            const d = Math.round(Number(newDays));
-                            const ret = Number(newReturnInr);
-                            const every = Math.round(Number(newEveryDays) || 1);
-                            if (!Number.isFinite(p) || p <= 0) {
-                                setRejoinError("Enter a valid principal amount (> 0).");
+                            if (!evaluatedRejoin.valid || !evaluatedRejoin.schedule) {
+                                setRejoinError(
+                                    "Enter a valid Principal (> 0), Duration (Days or Months ≥ 1), Repay interval (≥ 1), and Rate or Total Repay Amount."
+                                );
                                 return;
                             }
-                            if (!Number.isFinite(d) || d < 1) {
-                                setRejoinError("Duration (Days) must be at least 1.");
-                                return;
-                            }
-                            if (!Number.isFinite(ret) || ret <= 0) {
-                                setRejoinError("Enter a valid total return amount (> 0).");
-                                return;
-                            }
-                            if (!Number.isFinite(every) || every < 1) {
-                                setRejoinError("Repay every (Days) must be at least 1.");
-                                return;
-                            }
-                            const freq: RepaymentFrequency =
-                                every >= 28 ? "MONTHLY" : every === 7 ? "WEEKLY" : "DAILY";
                             const next = createLoanAndDisburse(state, {
                                 customerId: customer.customerId,
-                                principalInr: p,
-                                annualRatePct: 0,
-                                tenureCount: computeInstallmentCountFromDays(d, freq, every),
-                                durationDays: d,
-                                repaymentEveryDays: every,
-                                fixedTotalReturnInr: ret,
-                                frequency: freq,
-                                model: "FIXED_RETURN" as InterestModel,
-                                agentId: customer.allocatedAgentId || session.agentId,
+                                principalInr: evaluatedRejoin.principalInr,
+                                annualRatePct: evaluatedRejoin.schedule.impliedAnnualRatePct,
+                                tenureCount: evaluatedRejoin.schedule.totalInstallments,
+                                durationDays: evaluatedRejoin.durationDays,
+                                repaymentEveryDays: evaluatedRejoin.repaymentEveryDays,
+                                fixedTotalReturnInr:
+                                    evaluatedRejoin.effectiveModel === "FIXED_RETURN"
+                                        ? evaluatedRejoin.finalTotalPayableInr
+                                        : undefined,
+                                frequency: evaluatedRejoin.frequency,
+                                model: evaluatedRejoin.effectiveModel,
+                                agentId:
+                                    customer.allocatedAgentId ||
+                                    session.agentId ||
+                                    state.agents[0]?.id ||
+                                    "agent-demo-1",
                             });
                             setState(next);
-                            setNewPrincipal("");
-                            setNewDays("");
-                            setNewReturnInr("");
-                            setNewEveryDays("1");
+                            setRejoinDraft(EMPTY_LOAN_DRAFT);
                             setRejoinOpen(false);
-                            setSavedMsg(`Rejoined with ₹${p} Loan`);
+                            setSavedMsg(`Rejoined with ₹${evaluatedRejoin.principalInr} Loan`);
                             setTimeout(() => setSavedMsg(null), 3500);
                         }}
-                        className="grid gap-3 sm:grid-cols-5"
+                        className="space-y-3"
                     >
-                        <input
-                            type="number"
-                            min="1"
-                            step="any"
-                            placeholder="Loan Amount (₹)"
-                            value={newPrincipal}
-                            onChange={(e) => setNewPrincipal(e.target.value)}
-                            className={`rounded-xl border px-3 py-2 text-sm ${inputCls}`}
-                            required
-                        />
-                        <input
-                            type="number"
-                            min="1"
-                            step="1"
-                            placeholder="Duration (Days)"
-                            value={newDays}
-                            onChange={(e) => setNewDays(e.target.value)}
-                            className={`rounded-xl border px-3 py-2 text-sm ${inputCls}`}
-                            required
-                        />
-                        <input
-                            type="number"
-                            min="1"
-                            step="any"
-                            placeholder="Total Return (₹)"
-                            value={newReturnInr}
-                            onChange={(e) => setNewReturnInr(e.target.value)}
-                            className={`rounded-xl border px-3 py-2 text-sm ${inputCls}`}
-                            required
-                        />
-                        <input
-                            type="number"
-                            min="1"
-                            step="1"
-                            placeholder="Repay Every (Days)"
-                            value={newEveryDays}
-                            onChange={(e) => setNewEveryDays(e.target.value)}
-                            className={`rounded-xl border px-3 py-2 text-sm ${inputCls}`}
-                            required
+                        <LoanCalculatorFields
+                            draft={rejoinDraft}
+                            onChange={(next) => {
+                                setRejoinError(null);
+                                setRejoinDraft(next);
+                            }}
+                            isDark={isDark}
+                            compact
+                            title="New Loan Schedule (Auto or Manual Repay)"
                         />
                         <button
                             type="submit"
-                            className="rounded-xl bg-[#1a73e8] px-4 py-2 text-sm font-medium text-white transition hover:bg-[#1765cc]"
+                            className="w-full rounded-xl bg-[#1a73e8] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#1765cc]"
                         >
                             {t.disburseBtn}
                         </button>

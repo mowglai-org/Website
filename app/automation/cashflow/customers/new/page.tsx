@@ -3,18 +3,13 @@
 import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertTriangle, ArrowLeft, Calculator, Lock, UserCheck, UserPlus } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Lock, UserCheck, UserPlus } from "lucide-react";
 import { CashflowSelect } from "@/components/cashflow/CashflowSelect";
 import { CashflowShell } from "@/components/cashflow/CashflowShell";
+import { LoanCalculatorFields } from "@/components/cashflow/LoanCalculatorFields";
+import { EMPTY_LOAN_DRAFT, LoanDraftState, evaluateLoanDraft } from "@/lib/cashflow/loanDraft";
 import { PhotoCaptureInput } from "@/components/cashflow/PhotoCaptureInput";
 import { COPY } from "@/lib/cashflow/i18n";
-import {
-    InterestModel,
-    RepaymentFrequency,
-    calculateLoanSchedule,
-    computeInstallmentCountFromDays,
-    formatInrFromPaise,
-} from "@/lib/cashflow/math";
 import { createImmutableCustomer } from "@/lib/cashflow/store";
 import { useCashflowApp } from "@/lib/cashflow/useCashflowApp";
 
@@ -32,9 +27,9 @@ function NewCustomerContent() {
     const [city, setCity] = useState("");
     const [stateName, setStateName] = useState("");
     const [pincode, setPincode] = useState("");
-    const [cellCode, setCellCode] = useState(session.cellCode || "NCR-01");
-    const [rmName, setRmName] = useState(session.userName || "Aarav Mehta");
-    const [agentId, setAgentId] = useState(session.agentId || "agent-1");
+    const [cellCode, setCellCode] = useState(session.cellCode || "MAIN-01");
+    const [rmName, setRmName] = useState(session.userName || "Owner Admin");
+    const [agentId, setAgentId] = useState(session.agentId || "agent-demo-1");
     const [facePhoto, setFacePhoto] = useState<string | undefined>(undefined);
     const [idPhoto, setIdPhoto] = useState<string | undefined>(undefined);
 
@@ -46,19 +41,8 @@ function NewCustomerContent() {
     const [witnessPhoto, setWitnessPhoto] = useState<string | undefined>(undefined);
     const [witnessIdPhoto, setWitnessIdPhoto] = useState<string | undefined>(undefined);
 
-    const [principalStr, setPrincipalStr] = useState<string>("");
-    const [durationDaysStr, setDurationDaysStr] = useState<string>("");
-    const [repaymentEveryDaysStr, setRepaymentEveryDaysStr] = useState<string>("");
-    const [fixedTotalReturnStr, setFixedTotalReturnStr] = useState<string>("");
-    const [annualRateStr, setAnnualRateStr] = useState<string>("");
-    const [frequency, setFrequency] = useState<RepaymentFrequency>("DAILY");
-    const [model, setModel] = useState<InterestModel>("FIXED_RETURN");
-
-    const principalInr = Number(principalStr);
-    const durationDays = Math.round(Number(durationDaysStr));
-    const repaymentEveryDays = Math.round(Number(repaymentEveryDaysStr));
-    const fixedTotalReturnInr = Number(fixedTotalReturnStr);
-    const annualRatePct = Number(annualRateStr);
+    const [loanDraft, setLoanDraft] = useState<LoanDraftState>(EMPTY_LOAN_DRAFT);
+    const evaluatedLoan = useMemo(() => evaluateLoanDraft(loanDraft), [loanDraft]);
 
     const [error, setError] = useState<string | null>(null);
 
@@ -71,8 +55,15 @@ function NewCustomerContent() {
             setCellCode(session.cellCode);
         } else if (session.role === "SUB_ADMIN") {
             setCellCode(session.cellCode);
+        } else if (state) {
+            if (!state.cells.some((c) => c.code === cellCode) && state.cells[0]) {
+                setCellCode(state.cells[0].code);
+            }
+            if (!state.agents.some((a) => a.id === agentId) && state.agents[0]) {
+                setAgentId(state.agents[0].id);
+            }
         }
-    }, [session.role, session.agentId, session.cellCode]);
+    }, [session.role, session.agentId, session.cellCode, state, cellCode, agentId]);
 
     useEffect(() => {
         if (!state || !voidTargetId) return;
@@ -96,47 +87,6 @@ function NewCustomerContent() {
         setRmName(target.rmName);
         setAgentId(target.allocatedAgentId);
     }, [state, voidTargetId, session.role, session.agentId, session.cellCode, t.notAssignedError]);
-
-    const schedulePreview = useMemo(() => {
-        if (
-            !Number.isFinite(principalInr) ||
-            principalInr <= 0 ||
-            !Number.isFinite(durationDays) ||
-            durationDays < 1 ||
-            !Number.isFinite(repaymentEveryDays) ||
-            repaymentEveryDays < 1
-        ) {
-            return null;
-        }
-        if (
-            model === "FIXED_RETURN" &&
-            (!Number.isFinite(fixedTotalReturnInr) || fixedTotalReturnInr <= 0)
-        ) {
-            return null;
-        }
-        return calculateLoanSchedule({
-            principalInr,
-            annualRatePct: Number.isFinite(annualRatePct) ? annualRatePct : 0,
-            tenureCount: computeInstallmentCountFromDays(
-                durationDays,
-                frequency,
-                repaymentEveryDays
-            ),
-            durationDays,
-            repaymentEveryDays,
-            fixedTotalReturnInr,
-            frequency,
-            model,
-        });
-    }, [
-        principalInr,
-        annualRatePct,
-        durationDays,
-        repaymentEveryDays,
-        fixedTotalReturnInr,
-        frequency,
-        model,
-    ]);
 
     if (!ready || !state) {
         return (
@@ -164,33 +114,17 @@ function NewCustomerContent() {
             return;
         }
 
-        if (!voidTargetId) {
-            const hasAnyLoanField =
-                principalStr.trim() !== "" ||
-                durationDaysStr.trim() !== "" ||
-                repaymentEveryDaysStr.trim() !== "" ||
-                fixedTotalReturnStr.trim() !== "";
-            if (hasAnyLoanField) {
-                if (!Number.isFinite(principalInr) || principalInr <= 0) {
-                    setError("Loan amount must be greater than 0.");
-                    return;
-                }
-                if (!Number.isFinite(durationDays) || durationDays < 1) {
-                    setError("Duration (Days) must be at least 1 (0 is not allowed).");
-                    return;
-                }
-                if (!Number.isFinite(repaymentEveryDays) || repaymentEveryDays < 1) {
-                    setError("Repay Every (Days) must be at least 1 (0 is not allowed).");
-                    return;
-                }
-                if (
-                    model === "FIXED_RETURN" &&
-                    (!Number.isFinite(fixedTotalReturnInr) || fixedTotalReturnInr <= 0)
-                ) {
-                    setError("Total Return (₹) must be greater than 0.");
-                    return;
-                }
-            }
+        const hasAnyLoanField =
+            !voidTargetId &&
+            (loanDraft.principalStr.trim() !== "" ||
+                loanDraft.durationValueStr.trim() !== "" ||
+                loanDraft.manualRepayStr.trim() !== "");
+
+        if (hasAnyLoanField && (!evaluatedLoan.valid || !evaluatedLoan.schedule)) {
+            setError(
+                "Please enter a valid Loan Amount (> 0), Duration (Days or Months ≥ 1), and Repay interval (≥ 1)."
+            );
+            return;
         }
 
         const targetAgentId = session.role === "AGENT" ? session.agentId : agentId;
@@ -222,23 +156,19 @@ function NewCustomerContent() {
                 : undefined,
             parentCustomerId: voidTargetId,
             initialLoan:
-                principalInr > 0 && !voidTargetId
+                hasAnyLoanField && evaluatedLoan.valid && evaluatedLoan.schedule
                     ? {
-                          principalInr,
-                          annualRatePct: schedulePreview?.impliedAnnualRatePct ?? annualRatePct,
-                          tenureCount:
-                              schedulePreview?.totalInstallments ??
-                              computeInstallmentCountFromDays(
-                                  durationDays,
-                                  frequency,
-                                  repaymentEveryDays
-                              ),
-                          durationDays,
-                          repaymentEveryDays,
+                          principalInr: evaluatedLoan.principalInr,
+                          annualRatePct: evaluatedLoan.schedule.impliedAnnualRatePct,
+                          tenureCount: evaluatedLoan.schedule.totalInstallments,
+                          durationDays: evaluatedLoan.durationDays,
+                          repaymentEveryDays: evaluatedLoan.repaymentEveryDays,
                           fixedTotalReturnInr:
-                              model === "FIXED_RETURN" ? fixedTotalReturnInr : undefined,
-                          frequency,
-                          model,
+                              evaluatedLoan.effectiveModel === "FIXED_RETURN"
+                                  ? evaluatedLoan.finalTotalPayableInr
+                                  : undefined,
+                          frequency: evaluatedLoan.frequency,
+                          model: evaluatedLoan.effectiveModel,
                       }
                     : undefined,
         });
@@ -535,164 +465,15 @@ function NewCustomerContent() {
                         )}
                     </div>
 
-                    {/* Loan & EMI */}
+                    {/* Loan & Auto-EMI */}
                     {!voidTargetId && (
-                        <div
-                            className={`space-y-3 rounded-2xl border p-4 ${
-                                isDark
-                                    ? "border-white/10 bg-white/[0.03]"
-                                    : "border-black/10 bg-[#f8f9fa]"
-                            }`}
-                        >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                    <Calculator className="h-4 w-4 text-[#1a73e8]" />
-                                    <h3 className="text-xs font-semibold uppercase tracking-wide">
-                                        {t.loanDetailsTitle}
-                                    </h3>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setPrincipalStr("10000");
-                                        setDurationDaysStr("100");
-                                        setRepaymentEveryDaysStr("1");
-                                        setFixedTotalReturnStr("12000");
-                                        setFrequency("DAILY");
-                                        setModel("FIXED_RETURN");
-                                    }}
-                                    className="text-[11px] font-medium text-[#1a73e8]"
-                                >
-                                    ₹10,000 → ₹12,000 / 100 Days
-                                </button>
-                            </div>
-
-                            <div className="flex flex-wrap gap-1.5">
-                                {(
-                                    [
-                                        { id: "FIXED_RETURN", label: "Fixed Return (₹)" },
-                                        { id: "FLAT", label: "Flat Rate (%)" },
-                                        { id: "REDUCING", label: "Reducing EMI" },
-                                    ] as Array<{ id: InterestModel; label: string }>
-                                ).map((m) => (
-                                    <button
-                                        key={m.id}
-                                        type="button"
-                                        onClick={() => setModel(m.id)}
-                                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
-                                            model === m.id
-                                                ? "border-[#1a73e8] bg-[#1a73e8]/10 text-[#1a73e8]"
-                                                : isDark
-                                                  ? "border-white/10 text-[#9aa0a6]"
-                                                  : "border-black/10 text-[#5f6368]"
-                                        }`}
-                                    >
-                                        {m.label}
-                                    </button>
-                                ))}
-                            </div>
-
-                            <div className="grid gap-2.5 sm:grid-cols-4">
-                                <div>
-                                    <label className={`mb-1 block text-[11px] ${mutedCls}`}>
-                                        {t.principal}
-                                    </label>
-                                    <input
-                                        type="number"
-                                        min="1"
-                                        step="any"
-                                        value={principalStr}
-                                        onChange={(e) => setPrincipalStr(e.target.value)}
-                                        className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
-                                    />
-                                </div>
-                                <div>
-                                    <label className={`mb-1 block text-[11px] ${mutedCls}`}>
-                                        Duration (Days)
-                                    </label>
-                                    <input
-                                        type="number"
-                                        min="1"
-                                        step="1"
-                                        value={durationDaysStr}
-                                        onChange={(e) => setDurationDaysStr(e.target.value)}
-                                        className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
-                                    />
-                                </div>
-                                {model === "FIXED_RETURN" ? (
-                                    <div>
-                                        <label className={`mb-1 block text-[11px] ${mutedCls}`}>
-                                            Total Return (₹)
-                                        </label>
-                                        <input
-                                            type="number"
-                                            min="1"
-                                            step="any"
-                                            value={fixedTotalReturnStr}
-                                            onChange={(e) => setFixedTotalReturnStr(e.target.value)}
-                                            className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
-                                        />
-                                    </div>
-                                ) : (
-                                    <div>
-                                        <label className={`mb-1 block text-[11px] ${mutedCls}`}>
-                                            {t.interestRate}
-                                        </label>
-                                        <input
-                                            type="number"
-                                            min="0"
-                                            step="any"
-                                            value={annualRateStr}
-                                            onChange={(e) => setAnnualRateStr(e.target.value)}
-                                            className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
-                                        />
-                                    </div>
-                                )}
-                                <div>
-                                    <label className={`mb-1 block text-[11px] ${mutedCls}`}>
-                                        Repay Every (Days)
-                                    </label>
-                                    <input
-                                        type="number"
-                                        min="1"
-                                        step="1"
-                                        value={repaymentEveryDaysStr}
-                                        onChange={(e) => {
-                                            const v = e.target.value;
-                                            setRepaymentEveryDaysStr(v);
-                                            const num = Math.round(Number(v) || 1);
-                                            setFrequency(
-                                                num >= 28 ? "MONTHLY" : num === 7 ? "WEEKLY" : "DAILY"
-                                            );
-                                        }}
-                                        className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
-                                    />
-                                </div>
-                            </div>
-
-                            {schedulePreview && (
-                                <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
-                                    <div>
-                                        <span className={mutedCls}>{t.emiPerPeriod}: </span>
-                                        <strong>
-                                            {formatInrFromPaise(schedulePreview.installmentPaise)}
-                                        </strong>
-                                    </div>
-                                    <div>
-                                        <span className={mutedCls}>{t.totalInterest}: </span>
-                                        <strong>
-                                            {formatInrFromPaise(schedulePreview.totalInterestPaise)}
-                                        </strong>
-                                    </div>
-                                    <div>
-                                        <span className={mutedCls}>{t.totalPayable}: </span>
-                                        <strong>
-                                            {formatInrFromPaise(schedulePreview.totalPayablePaise)}
-                                        </strong>
-                                    </div>
-                                </div>
-                            )}
-                        </div>
+                        <LoanCalculatorFields
+                            draft={loanDraft}
+                            onChange={setLoanDraft}
+                            isDark={isDark}
+                            compact
+                            title={t.loanDetailsTitle}
+                        />
                     )}
 
                     <button
