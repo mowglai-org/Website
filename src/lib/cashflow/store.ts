@@ -593,12 +593,16 @@ export function createImmutableCustomer(
     }
 
     const normEmail = input.email.trim().toLowerCase();
-    const dupEmail = activeCustomers.find((c) => c.email.trim().toLowerCase() === normEmail);
-    if (dupEmail) {
-        return {
-            ok: false,
-            error: `Email "${input.email.trim()}" is already registered to ${dupEmail.customerId}.`,
-        };
+    if (normEmail) {
+        const dupEmail = activeCustomers.find(
+            (c) => c.email.trim().toLowerCase() === normEmail
+        );
+        if (dupEmail) {
+            return {
+                ok: false,
+                error: `Email "${input.email.trim()}" is already registered to ${dupEmail.customerId}.`,
+            };
+        }
     }
 
     const nextSeq = state.seqCounter + 1;
@@ -620,27 +624,45 @@ export function createImmutableCustomer(
             : input.address.trim();
 
     let witnessDetails: WitnessDetails | undefined;
-    if (input.witness && input.witness.fullName.trim()) {
-        const wDigits = input.witness.aadhaarRaw.replace(/\D/g, "");
-        if (!validateAadhaar(wDigits)) {
-            return { ok: false, error: "Witness Aadhaar must be exactly 12 digits." };
+    if (input.witness) {
+        const wName = input.witness.fullName.trim();
+        const wMobileRaw = input.witness.mobile.trim();
+        const wAadhaarRaw = input.witness.aadhaarRaw.trim();
+        const wAddress = input.witness.address.trim();
+        const hasAnyWitness = Boolean(
+            wName ||
+                wMobileRaw ||
+                wAadhaarRaw ||
+                wAddress ||
+                input.witness.photoDataUrl ||
+                input.witness.idPhotoDataUrl
+        );
+
+        if (hasAnyWitness) {
+            const wDigits = wAadhaarRaw.replace(/\D/g, "");
+            if (wDigits.length > 0 && !validateAadhaar(wDigits)) {
+                return {
+                    ok: false,
+                    error: "Witness Aadhaar must be 12 digits (or leave it blank to skip).",
+                };
+            }
+            const wMobileDigits = wMobileRaw.replace(/\D/g, "");
+            if (wMobileDigits.length > 0 && wMobileDigits.length < 10) {
+                return {
+                    ok: false,
+                    error: "Witness mobile number must be at least 10 digits (or leave it blank to skip).",
+                };
+            }
+            witnessDetails = {
+                fullName: wName || "—",
+                mobile: wMobileRaw || "—",
+                aadhaarMasked: wDigits ? maskAadhaar(wDigits) : "—",
+                aadhaarDigits: wDigits || undefined,
+                address: wAddress || "—",
+                photoDataUrl: input.witness.photoDataUrl,
+                idPhotoDataUrl: input.witness.idPhotoDataUrl,
+            };
         }
-        const wMobile = input.witness.mobile.replace(/\D/g, "");
-        if (wMobile.length < 10) {
-            return { ok: false, error: "Witness mobile number must be at least 10 digits." };
-        }
-        if (!input.witness.address.trim()) {
-            return { ok: false, error: "Please enter Witness address." };
-        }
-        witnessDetails = {
-            fullName: input.witness.fullName.trim(),
-            mobile: input.witness.mobile.trim(),
-            aadhaarMasked: maskAadhaar(wDigits),
-            aadhaarDigits: wDigits,
-            address: input.witness.address.trim(),
-            photoDataUrl: input.witness.photoDataUrl,
-            idPhotoDataUrl: input.witness.idPhotoDataUrl,
-        };
     }
 
     const resolvedAgentId =
